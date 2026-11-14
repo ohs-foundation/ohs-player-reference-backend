@@ -532,6 +532,52 @@ class OrgScopedAccessCheckerTest {
     givenRequest(RequestTypeEnum.POST, "Task", null, null);
     givenBody(taskFor("Group/household-a"));
     assertDenied(checker(SCOPE_A).checkAccess(request), DenyReason.NO_PATIENT_REFERENCE);
+
+    givenRequest(RequestTypeEnum.POST, "Task", null, null);
+    givenBody(taskFor("http://elsewhere.example/fhir/Patient/p-a"));
+    assertDenied(checker(SCOPE_A).checkAccess(request), DenyReason.OUT_OF_SCOPE);
+  }
+
+  @Test
+  void staffCannotRewriteAnotherOrganisationsTask() {
+    givenInScope("Patient", "p-a", "organization", true);
+    givenInScope("Task", "foreign", "patient.organization", false);
+    when(scopeService.exists("Task", "foreign", search)).thenReturn(true);
+
+    givenRequest(RequestTypeEnum.PUT, "Task", "foreign", null);
+    givenBody(taskFor("Patient/p-a"));
+
+    assertDenied(checker(SCOPE_A).checkAccess(request), DenyReason.OUT_OF_SCOPE);
+  }
+
+  @Test
+  void taskForAPatientInTheSameTransactionNeedsThatPatient() {
+    Bundle bundle = transaction();
+    bundle
+        .addEntry()
+        .setFullUrl(PATIENT_URN)
+        .setResource(patientManagedBy("org-a"))
+        .getRequest()
+        .setMethod(Bundle.HTTPVerb.POST)
+        .setUrl("Patient");
+    bundle
+        .addEntry()
+        .setResource(taskFor(PATIENT_URN))
+        .getRequest()
+        .setMethod(Bundle.HTTPVerb.POST)
+        .setUrl("Task");
+    givenBundle(bundle);
+    assertGranted(checker(SCOPE_A).checkAccess(request));
+
+    Bundle orphan = transaction();
+    orphan
+        .addEntry()
+        .setResource(taskFor(PATIENT_URN))
+        .getRequest()
+        .setMethod(Bundle.HTTPVerb.POST)
+        .setUrl("Task");
+    givenBundle(orphan);
+    assertDenied(checker(SCOPE_A).checkAccess(request), DenyReason.OUT_OF_SCOPE);
   }
 
   @Test
