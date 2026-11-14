@@ -173,6 +173,10 @@ public class HouseholdAccessChecker implements AccessChecker {
     return ids.stream().map(id -> type + "/" + id).collect(Collectors.joining(","));
   }
 
+  /**
+   * The caller's own {@code param} filter is replaced by the household scope, not intersected. The
+   * result can be wider than the caller asked for within the household, never outside it.
+   */
   private AccessDecision narrow(String description, String param, String value) {
     if (value.isEmpty()) {
       return deny(description, "no household");

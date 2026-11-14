@@ -101,13 +101,14 @@ public class OrgScopedAccessChecker implements AccessChecker {
   static final String EXEMPT_ROLE = "ORG_SCOPE_EXEMPT";
 
   private static final String PATIENT = "Patient";
+  private static final String GROUP = "Group";
   private static final String FHIR_USER_CLAIM = "fhirUser";
   private static final Pattern FHIR_ID = Pattern.compile("[A-Za-z0-9\\-.]{1,64}");
   private static final String ORGANIZATION = "Organization";
   private static final String SUBSCRIPTION = "Subscription";
   private static final Pattern ENTRY_URL =
       Pattern.compile("([A-Za-z]{1,64})(?:/([A-Za-z0-9\\-.]{1,64}))?");
-  private static final String SUBSCRIPTION_HOSTS_ENV = "SUBSCRIPTION_ALLOWED_HOSTS";
+  private static final String SUBSCRIPTION_ENDPOINTS_ENV = "SUBSCRIPTION_ALLOWED_ENDPOINTS";
   private static final String HISTORY = "_history";
   private static final String CONTENT_TYPE = "Content-Type";
   private static final String JSON_PATCH_MEDIA_TYPE = "application/json-patch+json";
@@ -132,6 +133,7 @@ public class OrgScopedAccessChecker implements AccessChecker {
     BUNDLE,
     SEARCH,
     BY_ID,
+    DELETE,
     CREATE,
     UPDATE,
     PATCH,
@@ -244,7 +246,11 @@ public class OrgScopedAccessChecker implements AccessChecker {
     }
   }
 
-  /** Exemption from org scoping does not exempt a Subscription from {@link SubscriptionPolicy}. */
+  /**
+   * Exemption from org scoping does not exempt a Subscription from {@link SubscriptionPolicy}. A
+   * {@code POST Subscription/_search} counts as a Subscription write and is refused; use {@code
+   * GET}.
+   */
   private AccessDecision checkExemptSubscriptions(
       RequestDetailsReader request, String description) {
     try {
@@ -263,7 +269,7 @@ public class OrgScopedAccessChecker implements AccessChecker {
   private @Nullable String subscriptionViolation(RequestDetailsReader request, String description) {
     RequestTypeEnum method = request.getRequestType();
     String type = request.getResourceName();
-    if (method == RequestTypeEnum.POST && type == null) {
+    if (method == RequestTypeEnum.POST && type == null && request.getOperation() == null) {
       Bundle bundle;
       try {
         bundle = FhirUtil.parseRequestToBundle(fhirContext, request);
@@ -280,7 +286,8 @@ public class OrgScopedAccessChecker implements AccessChecker {
 
   /**
    * HAPI stores a POST or PUT entry through the DAO of the resource's type, not the URL's, so both
-   * must agree and both are checked.
+   * must agree and both are checked. Only a Subscription entry must have the plain {@code Type} or
+   * {@code Type/id} URL, so other entries may be conditional.
    */
   private @Nullable String bundleSubscriptionViolation(List<Bundle.BundleEntryComponent> entries) {
     Map<String, Integer> writesPerSubscription = new HashMap<>();
@@ -304,12 +311,13 @@ public class OrgScopedAccessChecker implements AccessChecker {
           && verb != Bundle.HTTPVerb.PATCH) {
         continue;
       }
-      Matcher url = ENTRY_URL.matcher(request.hasUrl() ? request.getUrl() : "");
-      if (!url.matches()) {
+      String rawUrl = request.hasUrl() ? request.getUrl() : "";
+      String urlType = leadingType(rawUrl);
+      Resource resource = entry.getResource();
+      Matcher url = ENTRY_URL.matcher(rawUrl);
+      if ((SUBSCRIPTION.equals(urlType) || resource instanceof Subscription) && !url.matches()) {
         return "entry URL is not a relative Type or Type/id";
       }
-      String urlType = url.group(1);
-      Resource resource = entry.getResource();
       if (verb == Bundle.HTTPVerb.PATCH) {
         if (SUBSCRIPTION.equals(urlType)) {
           if (writesPerSubscription.getOrDefault(url.group(2), 0) > 1) {
@@ -333,6 +341,14 @@ public class OrgScopedAccessChecker implements AccessChecker {
       }
     }
     return null;
+  }
+
+  private static String leadingType(String url) {
+    int end = 0;
+    while (end < url.length() && url.charAt(end) != '/' && url.charAt(end) != '?') {
+      end++;
+    }
+    return url.substring(0, end);
   }
 
   private @Nullable String writeViolation(Target target) {
@@ -398,7 +414,7 @@ public class OrgScopedAccessChecker implements AccessChecker {
           : new Target(Kind.BY_ID, type, id, null, description);
     }
     if (method == RequestTypeEnum.DELETE && id != null) {
-      return new Target(Kind.BY_ID, type, id, null, description);
+      return new Target(Kind.DELETE, type, id, null, description);
     }
     if (method == RequestTypeEnum.POST && id == null) {
       return new Target(Kind.CREATE, type, null, parseBody(request), description);
@@ -494,7 +510,7 @@ public class OrgScopedAccessChecker implements AccessChecker {
             : Target.unsupported(description);
       case DELETE:
         return segments.size() == 2 && !hasQuery
-            ? new Target(Kind.BY_ID, type, id, null, description)
+            ? new Target(Kind.DELETE, type, id, null, description)
             : Target.unsupported(description);
       case POST:
         return segments.size() == 1 && !hasQuery
@@ -621,6 +637,9 @@ public class OrgScopedAccessChecker implements AccessChecker {
     switch (target.kind) {
       case BY_ID:
         return checkById(target);
+      case DELETE:
+        DenyReason byIdReason = checkById(target);
+        return byIdReason != null ? byIdReason : checkStoredGroupMembers(target);
       case CREATE:
         return checkBody(target, bundlePatients, typesByFullUrl);
       case UPDATE:
@@ -655,6 +674,10 @@ public class OrgScopedAccessChecker implements AccessChecker {
         Resource current = scopeService.findInScope(type, id, scopeParam.param(), scope, search);
         if (current == null) {
           return DenyReason.OUT_OF_SCOPE;
+        }
+        DenyReason membersReason = checkMembersInScope(current, bundlePatients);
+        if (membersReason != null) {
+          return membersReason;
         }
         Resource patched;
         try {
@@ -705,7 +728,35 @@ public class OrgScopedAccessChecker implements AccessChecker {
     boolean allowed =
         scopeService.existsInScope(type, id, scopeParam.param(), scope, search)
             || !scopeService.exists(type, id, search);
-    return allowed ? null : DenyReason.OUT_OF_SCOPE;
+    return allowed ? checkStoredGroupMembers(target) : DenyReason.OUT_OF_SCOPE;
+  }
+
+  /**
+   * Reading a Group needs one in-scope Patient member, but rewriting or deleting it drops every
+   * member, so each Patient member of the stored Group must be in scope.
+   */
+  private @Nullable DenyReason checkStoredGroupMembers(Target target) {
+    String type = requireType(target);
+    if (!GROUP.equals(type)) {
+      return null;
+    }
+    Resource stored =
+        scopeService.findInScope(
+            type, requireId(target), OrgScopeRules.GROUP_MEMBER_ORGANIZATION, scope, search);
+    return checkMembersInScope(stored, Set.of());
+  }
+
+  private @Nullable DenyReason checkMembersInScope(
+      @Nullable Resource stored, Set<String> bundlePatients) {
+    if (!(stored instanceof Group)) {
+      return null;
+    }
+    for (String patient : memberPatientReferences((Group) stored, Map.of())) {
+      if (!isPatientInScope(patient, bundlePatients)) {
+        return DenyReason.OUT_OF_SCOPE;
+      }
+    }
+    return null;
   }
 
   /** Checks that the resource being written belongs to the caller's organizations. */
@@ -830,7 +881,7 @@ public class OrgScopedAccessChecker implements AccessChecker {
     private final IamProviderService iamProviderService;
     private final OrgScopeService orgScopeService;
     private final SubscriptionPolicy subscriptionPolicy =
-        SubscriptionPolicy.parse(System.getenv(SUBSCRIPTION_HOSTS_ENV));
+        SubscriptionPolicy.parse(System.getenv(SUBSCRIPTION_ENDPOINTS_ENV));
 
     @Autowired
     public Factory(IamProviderService iamProviderService, OrgScopeService orgScopeService) {
@@ -842,7 +893,8 @@ public class OrgScopedAccessChecker implements AccessChecker {
      * Never throws for scope problems (a throw here becomes a 401); an unresolvable scope denies
      * every request instead. A {@code fhirUser} claim of the form {@code Patient/<id>} selects the
      * {@link HouseholdAccessChecker}; an absolute URL such as {@code https://host/Patient/x} does
-     * not, and falls to this checker, which fails closed.
+     * not, and falls to this checker, which fails closed. A Patient {@code fhirUser} wins over
+     * {@code ORG_SCOPE_EXEMPT}: the user becomes a read-only household user, the safe direction.
      */
     @Override
     public AccessChecker create(

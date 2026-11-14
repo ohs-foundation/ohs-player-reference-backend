@@ -616,10 +616,16 @@ A user with the `ORG_SCOPE_EXEMPT` role bypasses organization scoping, but still
 - `POST _search`, type-level history and system-level requests.
 - Searches inside Bundles.
 - Writes to Organization, Location and other organization-scoped types.
-- AdverseEvent, DeviceUseStatement, Group, Schedule and SupplyRequest.
+- AdverseEvent, DeviceUseStatement, Schedule and SupplyRequest.
 - Resource types that fit none of the scope rules.
 
 The javadoc on `OrgScopedAccessChecker` and `OrgScopeRules` describes how to extend each of these.
+
+**Groups.** A Group belongs where its Patient members do. A search or read needs at least one in-scope Patient member. A create, update, patch or delete needs every Patient member in scope, and the same holds for the stored Group on update, patch and delete, so staff cannot rewrite or delete a Group that also holds another organization's members. Non-Patient members are ignored, and a written Group needs at least one Patient member.
+
+**Subscriptions.** Only users with the `ORG_SCOPE_EXEMPT` role can write a Subscription, and not freely. It must use `channel.type` `rest-hook`, an endpoint listed in `SUBSCRIPTION_ALLOWED_ENDPOINTS` (comma-separated `host:port`; unset allows none), and no `channel.payload`, headers, extensions, profiles or contained resources. Updates, patches and Bundle entries are checked the same way, and a Subscription entry must use a plain `Subscription` or `Subscription/<id>` URL. Everyone else is denied Subscriptions.
+
+**Household users (read-only).** A token whose `fhirUser` is `Patient/<id>` is handled by `HouseholdAccessChecker` instead, and wins over `ORG_SCOPE_EXEMPT`. The household is the Groups whose `managingEntity` is one of the Patient's linked `RelatedPerson`s, plus the Patients in those Groups. The user may read those Groups and Patients, the resources whose `patient` search parameter points only at those Patients, and the shared reference types. Searches are narrowed to the household. A search using `_include`, `_revinclude`, `_has`, `_filter`, `_query`, `_list` or `_contained` is denied, as are every write, Bundle, `$operation` and history request. A Patient `fhirUser` that is not `Patient/<id>` (for example an absolute URL) is not a household user.
 
 **Paging.** The Gateway allows `_getpages` continuation requests through `ALLOWED_QUERIES_FILE` before any checker runs. The pages come from a search this checker already filtered. Leave `ALLOWED_QUERIES_FILE` unset if you need every request checked, at the cost of paging.
 

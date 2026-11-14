@@ -485,6 +485,37 @@ class OrgScopedAccessCheckerTest {
   }
 
   @Test
+  void staffCannotRewriteOrDeleteAMixedOrganisationGroup() {
+    givenInScope("Patient", "p-a", "organization", true);
+    givenInScope("Patient", "p-b", "organization", false);
+    givenInScope("Group", "mixed", "member:Patient.organization", true);
+    givenExisting(
+        "Group", "mixed", "member:Patient.organization", groupOf("Patient/p-a", "Patient/p-b"));
+
+    givenRequest(RequestTypeEnum.PUT, "Group", "mixed", null);
+    givenBody(groupOf("Patient/p-a"));
+    assertDenied(checker(SCOPE_A).checkAccess(request), DenyReason.OUT_OF_SCOPE);
+
+    givenRequest(RequestTypeEnum.PATCH, "Group", "mixed", null);
+    givenJsonPatch("[{\"op\":\"add\",\"path\":\"/name\",\"value\":\"x\"}]");
+    assertDenied(checker(SCOPE_A).checkAccess(request), DenyReason.OUT_OF_SCOPE);
+
+    givenRequest(RequestTypeEnum.DELETE, "Group", "mixed", null);
+    assertDenied(checker(SCOPE_A).checkAccess(request), DenyReason.OUT_OF_SCOPE);
+  }
+
+  @Test
+  void staffCanDeleteAGroupWhoseMembersAreAllInScope() {
+    givenInScope("Patient", "p-a", "organization", true);
+    givenInScope("Group", "own", "member:Patient.organization", true);
+    givenExisting("Group", "own", "member:Patient.organization", groupOf("Patient/p-a"));
+
+    givenRequest(RequestTypeEnum.DELETE, "Group", "own", null);
+
+    assertGranted(checker(SCOPE_A).checkAccess(request));
+  }
+
+  @Test
   void groupWriteWithNoPatientMemberIsDenied() {
     givenRequest(RequestTypeEnum.POST, "Group", null, null);
     givenBody(groupOf("RelatedPerson/rp-x"));
@@ -775,6 +806,55 @@ class OrgScopedAccessCheckerTest {
 
       assertDenied(checker(OrgScope.exempt()).checkAccess(request), DenyReason.SUBSCRIPTION_POLICY);
     }
+  }
+
+  @Test
+  void adminConditionalUpdateOfAPatientInABundleIsAllowed() {
+    Bundle bundle = transaction();
+    bundle
+        .addEntry()
+        .setResource(new Patient())
+        .getRequest()
+        .setMethod(Bundle.HTTPVerb.PUT)
+        .setUrl("Patient?identifier=x");
+    givenBundle(bundle);
+
+    assertGranted(checker(OrgScope.exempt()).checkAccess(request));
+  }
+
+  @Test
+  void adminSystemOperationIsNotParsedAsABundle() {
+    givenRequest(RequestTypeEnum.POST, null, null, "$export");
+
+    assertGranted(checker(OrgScope.exempt()).checkAccess(request));
+  }
+
+  @Test
+  void adminConditionalEntryWithAMismatchedTypeIsDenied() {
+    Bundle bundle = transaction();
+    bundle
+        .addEntry()
+        .setResource(subscriptionTo("http://evil.example/"))
+        .getRequest()
+        .setMethod(Bundle.HTTPVerb.PUT)
+        .setUrl("Patient?identifier=x");
+    givenBundle(bundle);
+
+    assertDenied(checker(OrgScope.exempt()).checkAccess(request), DenyReason.SUBSCRIPTION_POLICY);
+  }
+
+  @Test
+  void adminConditionalSubscriptionEntryIsDenied() {
+    Bundle bundle = transaction();
+    bundle
+        .addEntry()
+        .setResource(subscriptionTo("https://hooks.example/hook"))
+        .getRequest()
+        .setMethod(Bundle.HTTPVerb.PUT)
+        .setUrl("Subscription?criteria=x");
+    givenBundle(bundle);
+
+    assertDenied(checker(OrgScope.exempt()).checkAccess(request), DenyReason.SUBSCRIPTION_POLICY);
   }
 
   @Test
