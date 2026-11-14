@@ -5,6 +5,7 @@ import ca.uhn.fhir.context.RuntimeResourceDefinition;
 import ca.uhn.fhir.context.RuntimeSearchParam;
 import ca.uhn.fhir.parser.DataFormatException;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import org.jspecify.annotations.Nullable;
@@ -63,6 +64,14 @@ public final class OrgScopeRules {
   static final List<String> DISCARD_PARAMS =
       List.of("_include", "_revinclude", "_filter", "_contained", "_containedType");
 
+  /**
+   * Prefixes of search parameters (with or without a modifier such as {@code :iterate}) that no
+   * injected filter can constrain: they pull in or select resources by paths the filter does not
+   * cover. A search using one is denied.
+   */
+  static final List<String> UNSCOPABLE_PARAM_PREFIXES =
+      List.of("_include", "_revinclude", "_has", "_filter", "_query", "_list", "_contained");
+
   static final String PATIENT_ORGANIZATION = "patient.organization";
 
   private static final String PATIENT = "Patient";
@@ -72,6 +81,14 @@ public final class OrgScopeRules {
 
   public OrgScopeRules(FhirContext fhirContext) {
     this.fhirContext = fhirContext;
+  }
+
+  /** Returns the first search parameter that cannot be scoped, or {@code null} if there is none. */
+  static @Nullable String unscopableParameter(Map<String, String[]> parameters) {
+    return parameters.keySet().stream()
+        .filter(name -> UNSCOPABLE_PARAM_PREFIXES.stream().anyMatch(name::startsWith))
+        .findFirst()
+        .orElse(null);
   }
 
   /** Returns how {@code resourceType} is scoped; unknown types are denied. */

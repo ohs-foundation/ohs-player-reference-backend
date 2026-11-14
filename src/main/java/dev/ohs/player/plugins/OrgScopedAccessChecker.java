@@ -32,6 +32,7 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import java.util.regex.Pattern;
 import javax.inject.Named;
 import org.hl7.fhir.instance.model.api.IBaseResource;
 import org.hl7.fhir.instance.model.api.IIdType;
@@ -98,6 +99,7 @@ public class OrgScopedAccessChecker implements AccessChecker {
 
   private static final String PATIENT = "Patient";
   private static final String FHIR_USER_CLAIM = "fhirUser";
+  private static final Pattern FHIR_ID = Pattern.compile("[A-Za-z0-9\\-.]{1,64}");
   private static final String ORGANIZATION = "Organization";
   private static final String HISTORY = "_history";
   private static final String CONTENT_TYPE = "Content-Type";
@@ -108,6 +110,8 @@ public class OrgScopedAccessChecker implements AccessChecker {
     ROLE_MISSING,
     NO_ORGANIZATION,
     UNSUPPORTED,
+    UNSCOPABLE_PARAMETER,
+    INVALID_FHIR_USER,
     TYPE_NOT_SCOPABLE,
     OUT_OF_SCOPE,
     NO_PATIENT_REFERENCE,
@@ -218,7 +222,7 @@ public class OrgScopedAccessChecker implements AccessChecker {
         case BUNDLE:
           return checkBundle(request, description);
         case SEARCH:
-          return checkSearch(target);
+          return checkSearch(target, request);
         default:
           DenyReason reason = check(target, Set.of(), Map.of());
           return reason == null ? OrgScopedDecision.grant() : deny(target.description, reason);
@@ -379,7 +383,12 @@ public class OrgScopedAccessChecker implements AccessChecker {
 
   // ---- Rules ----
 
-  private AccessDecision checkSearch(Target target) {
+  private AccessDecision checkSearch(Target target, RequestDetailsReader request) {
+    String unscopable = OrgScopeRules.unscopableParameter(request.getParameters());
+    if (unscopable != null) {
+      logger.info("Unscopable search parameter {}", unscopable);
+      return deny(target.description, DenyReason.UNSCOPABLE_PARAMETER);
+    }
     ScopeParam scopeParam = rules.scopeParamFor(requireType(target));
     switch (scopeParam.kind()) {
       case NONE:
@@ -661,7 +670,9 @@ public class OrgScopedAccessChecker implements AccessChecker {
 
     /**
      * Never throws for scope problems (a throw here becomes a 401); an unresolvable scope denies
-     * every request instead.
+     * every request instead. A {@code fhirUser} claim of the form {@code Patient/<id>} selects the
+     * {@link HouseholdAccessChecker}; an absolute URL such as {@code https://host/Patient/x} does
+     * not, and falls to this checker, which fails closed.
      */
     @Override
     public AccessChecker create(
@@ -678,6 +689,10 @@ public class OrgScopedAccessChecker implements AccessChecker {
       Object fhirUser = claims.get(FHIR_USER_CLAIM);
       if (fhirUser instanceof String && ((String) fhirUser).startsWith(PATIENT + "/")) {
         String patientId = ((String) fhirUser).substring(PATIENT.length() + 1);
+        if (!FHIR_ID.matcher(patientId).matches()) {
+          logger.warn("Malformed Patient fhirUser claim; denying all requests");
+          return request -> OrgScopedDecision.deny(DenyReason.INVALID_FHIR_USER);
+        }
         return new HouseholdAccessChecker(roleChecker, patientId, search, fhirContext);
       }
       OrgScope scope =

@@ -132,6 +132,24 @@ class OrgScopedAccessCheckerTest {
   }
 
   @Test
+  void checkAccess_SearchWithUnscopableParameter_DeniesWithUnscopableParameter() {
+    for (String[] search :
+        new String[][] {
+          {"Medication", "_revinclude"},
+          {"Practitioner", "_revinclude"},
+          {"Patient", "_include:iterate"},
+          {"Encounter", "_revinclude:iterate"},
+          {"Patient", "_has:Encounter:patient:status"},
+          {"Patient", "_filter"}
+        }) {
+      givenRequest(RequestTypeEnum.GET, search[0], null, null);
+      when(request.getParameters()).thenReturn(Map.of(search[1], new String[] {"*"}));
+
+      assertDenied(checker(SCOPE_A).checkAccess(request), DenyReason.UNSCOPABLE_PARAMETER);
+    }
+  }
+
+  @Test
   void checkAccess_OrganizationSearch_InjectsBareIds() {
     givenRequest(RequestTypeEnum.GET, "Organization", null, null);
 

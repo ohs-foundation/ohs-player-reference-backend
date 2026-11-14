@@ -150,6 +150,48 @@ class HouseholdAccessCheckerTest {
         HouseholdAccessChecker.class, factoryChecker(Map.of("fhirUser", "Patient/father")));
   }
 
+  @Test
+  void searchesWithIncludeFamilyParametersAreDenied() {
+    for (String[] search :
+        new String[][] {
+          {"Medication", "_revinclude"},
+          {"Practitioner", "_revinclude"},
+          {"Patient", "_include:iterate"},
+          {"Immunization", "_revinclude:iterate"},
+          {"Patient", "_has:Immunization:patient:status"},
+          {"Group", "_include:recurse"}
+        }) {
+      givenRequest(RequestTypeEnum.GET, search[0], null);
+      when(request.getParameters()).thenReturn(Map.of(search[1], new String[] {"*"}));
+      assertDenied(checker().checkAccess(request));
+    }
+    givenRequest(RequestTypeEnum.GET, "Patient", null);
+    when(request.getParameters()).thenReturn(Map.of("name", new String[] {"x"}));
+    assertGranted(checker().checkAccess(request));
+  }
+
+  @Test
+  void malformedPatientClaimGetsNothing() {
+    when(iamProviderService.extractRolesFromToken(any())).thenReturn(Set.of("GET_PATIENT"));
+    for (String fhirUser : List.of("Patient/", "Patient/a,b", "Patient/a b")) {
+      givenRequest(RequestTypeEnum.GET, "Patient", null);
+      assertDenied(factoryChecker(Map.of("fhirUser", fhirUser)).checkAccess(request));
+    }
+  }
+
+  @Test
+  void emptyHouseholdSeesOnlyOwnPatient() {
+    store.removeIf(resource -> resource instanceof Group);
+    givenRequest(RequestTypeEnum.GET, "Patient", "father");
+    assertGranted(checker().checkAccess(request));
+    givenRequest(RequestTypeEnum.GET, "Patient", "baby");
+    assertDenied(checker().checkAccess(request));
+    givenRequest(RequestTypeEnum.GET, "Group", null);
+    assertDenied(checker().checkAccess(request));
+    givenRequest(RequestTypeEnum.GET, "Immunization", null);
+    assertDenied(checker().checkAccess(request));
+  }
+
   private HouseholdAccessChecker checker() {
     return new HouseholdAccessChecker(roleChecker, "father", search, FHIR_CONTEXT);
   }

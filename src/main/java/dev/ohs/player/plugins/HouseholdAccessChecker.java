@@ -89,6 +89,10 @@ public class HouseholdAccessChecker implements AccessChecker {
         || request.getOperation() != null) {
       return deny(description, "only reads and searches of a resource type are allowed");
     }
+    String unscopable = OrgScopeRules.unscopableParameter(request.getParameters());
+    if (unscopable != null) {
+      return deny(description, "unscopable search parameter " + unscopable);
+    }
     String id = request.getId() == null ? null : request.getId().getIdPart();
     try {
       return check(type, id, description);
@@ -104,6 +108,9 @@ public class HouseholdAccessChecker implements AccessChecker {
     }
     Household household = resolveHousehold();
     if (GROUP.equals(type)) {
+      if (household.groups.isEmpty()) {
+        return deny(description, "no household");
+      }
       return id == null
           ? narrow(
               description, MANAGING_ENTITY, references(RELATED_PERSON, household.relatedPersons))
@@ -119,10 +126,10 @@ public class HouseholdAccessChecker implements AccessChecker {
         || !OrgScopeRules.PATIENT_ORGANIZATION.equals(scopeParam.param())) {
       return deny(description, "type is not readable by a household member");
     }
-    String patients = references(PATIENT, household.members);
     if (household.members.isEmpty()) {
       return deny(description, "no household");
     }
+    String patients = references(PATIENT, household.members);
     return id == null
         ? narrow(description, "patient", patients)
         : decide(description, hasMatch(type, id, patients));

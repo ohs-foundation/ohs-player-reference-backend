@@ -602,7 +602,7 @@ A user with the `ORG_SCOPE_EXEMPT` role bypasses organization scoping, but still
 
 | Interaction | Behaviour |
 | --- | --- |
-| Search (`GET /Patient?...`) | Allowed. The checker adds the caller's organizations to the query (e.g. `patient.organization=Organization/a,Organization/b`) and removes `_include`, `_revinclude`, `_filter`, `_contained` and `_containedType`. |
+| Search (`GET /Patient?...`) | Allowed. The checker adds the caller's organizations to the query (e.g. `patient.organization=Organization/a,Organization/b`) and denies searches that use `_include`, `_revinclude`, `_has`, `_filter`, `_query`, `_list` or `_contained`. |
 | Read, vread, instance history, delete by id | Allowed if the resource is in scope. vread and history are checked against the current version. |
 | Create (`POST /Patient`, `POST /Encounter`, ...) | A Patient's `managingOrganization` must be in scope. A compartment resource must reference at least one Patient, and every Patient it references must be in scope. |
 | Update (`PUT /Type/id`) | As create. The existing resource must also be in scope, unless the update creates it. |
