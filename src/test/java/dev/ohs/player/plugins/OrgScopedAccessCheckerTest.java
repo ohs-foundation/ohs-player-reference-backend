@@ -43,6 +43,7 @@ import org.hl7.fhir.r4.model.Parameters;
 import org.hl7.fhir.r4.model.Patient;
 import org.hl7.fhir.r4.model.Reference;
 import org.hl7.fhir.r4.model.Resource;
+import org.hl7.fhir.r4.model.Subscription;
 import org.jspecify.annotations.Nullable;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -694,6 +695,58 @@ class OrgScopedAccessCheckerTest {
     assertNotNull(checker(SCOPE_A).checkAccess(request).getUserWho(request));
   }
 
+  // ---- Subscriptions ----
+
+  @Test
+  void nonAdminCannotCreateASubscription() {
+    givenRequest(RequestTypeEnum.POST, "Subscription", null, null);
+    givenBody(subscriptionTo("https://hooks.example/hook"));
+
+    assertDenied(checker(SCOPE_A).checkAccess(request), DenyReason.TYPE_NOT_SCOPABLE);
+  }
+
+  @Test
+  void adminSubscriptionToAnUnlistedHostIsRefused() {
+    givenRequest(RequestTypeEnum.POST, "Subscription", null, null);
+    givenBody(subscriptionTo("http://evil.example/hook"));
+
+    assertDenied(checker(OrgScope.exempt()).checkAccess(request), DenyReason.SUBSCRIPTION_POLICY);
+  }
+
+  @Test
+  void adminSubscriptionWithAPayloadIsRefused() {
+    Subscription subscription = subscriptionTo("https://hooks.example/hook");
+    subscription.getChannel().setPayload("application/fhir+json");
+    givenRequest(RequestTypeEnum.POST, "Subscription", null, null);
+    givenBody(subscription);
+
+    assertDenied(checker(OrgScope.exempt()).checkAccess(request), DenyReason.SUBSCRIPTION_POLICY);
+  }
+
+  @Test
+  void adminIdOnlySubscriptionToAnAllowedHostIsGranted() {
+    givenRequest(RequestTypeEnum.POST, "Subscription", null, null);
+    givenBody(subscriptionTo("https://hooks.example/hook"));
+
+    assertGranted(checker(OrgScope.exempt()).checkAccess(request));
+  }
+
+  @Test
+  void adminSubscriptionInABundleIsChecked() {
+    Subscription subscription = subscriptionTo("https://hooks.example/hook");
+    subscription.getChannel().setPayload("application/fhir+json");
+    Bundle bundle = transaction();
+    bundle
+        .addEntry()
+        .setResource(subscription)
+        .getRequest()
+        .setMethod(Bundle.HTTPVerb.POST)
+        .setUrl("Subscription");
+    givenBundle(bundle);
+
+    assertDenied(checker(OrgScope.exempt()).checkAccess(request), DenyReason.SUBSCRIPTION_POLICY);
+  }
+
   // ---- Helpers ----
 
   private OrgScopedAccessChecker checker(OrgScope scope) {
@@ -704,7 +757,8 @@ class OrgScopedAccessCheckerTest {
         scopeService,
         search,
         PATIENT_FINDER,
-        FHIR_CONTEXT);
+        FHIR_CONTEXT,
+        new SubscriptionPolicy(Set.of("hooks.example")));
   }
 
   // Uses the real RBAC checker, so roles come from iamProviderService.
@@ -774,6 +828,16 @@ class OrgScopedAccessCheckerTest {
 
   private static Bundle transaction() {
     return new Bundle().setType(Bundle.BundleType.TRANSACTION);
+  }
+
+  private static Subscription subscriptionTo(String endpoint) {
+    Subscription subscription = new Subscription();
+    subscription.setCriteria("AuditEvent?");
+    subscription
+        .getChannel()
+        .setType(Subscription.SubscriptionChannelType.RESTHOOK)
+        .setEndpoint(endpoint);
+    return subscription;
   }
 
   private static Patient patientManagedBy(String organizationId) {

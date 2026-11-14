@@ -43,6 +43,7 @@ import org.hl7.fhir.r4.model.Group;
 import org.hl7.fhir.r4.model.IdType;
 import org.hl7.fhir.r4.model.Patient;
 import org.hl7.fhir.r4.model.Resource;
+import org.hl7.fhir.r4.model.Subscription;
 import org.jspecify.annotations.Nullable;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -102,6 +103,8 @@ public class OrgScopedAccessChecker implements AccessChecker {
   private static final String FHIR_USER_CLAIM = "fhirUser";
   private static final Pattern FHIR_ID = Pattern.compile("[A-Za-z0-9\\-.]{1,64}");
   private static final String ORGANIZATION = "Organization";
+  private static final String SUBSCRIPTION = "Subscription";
+  private static final String SUBSCRIPTION_HOSTS_ENV = "SUBSCRIPTION_ALLOWED_HOSTS";
   private static final String HISTORY = "_history";
   private static final String CONTENT_TYPE = "Content-Type";
   private static final String JSON_PATCH_MEDIA_TYPE = "application/json-patch+json";
@@ -117,6 +120,7 @@ public class OrgScopedAccessChecker implements AccessChecker {
     OUT_OF_SCOPE,
     NO_PATIENT_REFERENCE,
     INVALID_PATCH,
+    SUBSCRIPTION_POLICY,
     UPSTREAM_FAILURE
   }
 
@@ -187,6 +191,7 @@ public class OrgScopedAccessChecker implements AccessChecker {
   private final GatewayFhirSearch search;
   private final PatientFinder patientFinder;
   private final FhirContext fhirContext;
+  private final SubscriptionPolicy subscriptionPolicy;
 
   OrgScopedAccessChecker(
       AccessChecker roleChecker,
@@ -195,7 +200,8 @@ public class OrgScopedAccessChecker implements AccessChecker {
       OrgScopeService scopeService,
       GatewayFhirSearch search,
       PatientFinder patientFinder,
-      FhirContext fhirContext) {
+      FhirContext fhirContext,
+      SubscriptionPolicy subscriptionPolicy) {
     this.roleChecker = roleChecker;
     this.scope = scope;
     this.rules = rules;
@@ -203,6 +209,7 @@ public class OrgScopedAccessChecker implements AccessChecker {
     this.search = search;
     this.patientFinder = patientFinder;
     this.fhirContext = fhirContext;
+    this.subscriptionPolicy = subscriptionPolicy;
   }
 
   @Override
@@ -212,7 +219,7 @@ public class OrgScopedAccessChecker implements AccessChecker {
       return deny(description, DenyReason.ROLE_MISSING);
     }
     if (scope.isExempt()) {
-      return OrgScopedDecision.grant();
+      return checkExemptSubscriptions(request, description);
     }
     if (scope.isEmpty()) {
       return deny(description, DenyReason.NO_ORGANIZATION);
@@ -232,6 +239,105 @@ public class OrgScopedAccessChecker implements AccessChecker {
       logger.warn("Org scope check failed upstream for {}", description, e);
       return deny(description, DenyReason.UPSTREAM_FAILURE);
     }
+  }
+
+  /** Exemption from org scoping does not exempt a Subscription from {@link SubscriptionPolicy}. */
+  private AccessDecision checkExemptSubscriptions(
+      RequestDetailsReader request, String description) {
+    try {
+      String violation = subscriptionViolation(request, description);
+      if (violation != null) {
+        logger.info("Subscription refused ({}): {}", violation, description);
+        return OrgScopedDecision.deny(DenyReason.SUBSCRIPTION_POLICY);
+      }
+    } catch (GatewayFhirSearch.UpstreamException e) {
+      logger.warn("Subscription check failed upstream for {}", description, e);
+      return deny(description, DenyReason.UPSTREAM_FAILURE);
+    }
+    return OrgScopedDecision.grant();
+  }
+
+  private @Nullable String subscriptionViolation(RequestDetailsReader request, String description) {
+    RequestTypeEnum method = request.getRequestType();
+    String type = request.getResourceName();
+    if (method == RequestTypeEnum.POST && type == null) {
+      Bundle bundle;
+      try {
+        bundle = FhirUtil.parseRequestToBundle(fhirContext, request);
+      } catch (DataFormatException | IllegalArgumentException e) {
+        throw new InvalidRequestException("Request body is not a valid FHIR Bundle", e);
+      }
+      List<Bundle.BundleEntryComponent> entries = bundle.getEntry();
+      for (int i = 0; i < entries.size(); i++) {
+        Bundle.BundleEntryRequestComponent entryRequest = entries.get(i).getRequest();
+        if (isSubscriptionWrite(entryRequest.getMethod(), firstSegment(entryRequest.getUrl()))) {
+          String violation = writeViolation(entryTarget(entries.get(i), i));
+          if (violation != null) {
+            return violation;
+          }
+        }
+      }
+      return null;
+    }
+    if (isSubscriptionWrite(method, type)) {
+      return writeViolation(topLevelTarget(request, description));
+    }
+    return null;
+  }
+
+  private @Nullable String writeViolation(Target target) {
+    switch (target.kind) {
+      case CREATE:
+      case UPDATE:
+        return target.body instanceof Subscription
+            ? subscriptionPolicy.violation((Subscription) target.body)
+            : "no Subscription body";
+      case PATCH:
+        return patchedViolation(target);
+      default:
+        return "unsupported Subscription write";
+    }
+  }
+
+  private @Nullable String patchedViolation(Target target) {
+    String id = requireId(target);
+    for (Bundle.BundleEntryComponent entry :
+        search.search(SUBSCRIPTION + "?_id=" + id + "&_count=1").getEntry()) {
+      Resource current = entry.getResource();
+      if (current instanceof Subscription) {
+        try {
+          Resource patched =
+              JsonPatchUtils.apply(fhirContext, current, Objects.requireNonNull(target.patch));
+          return patched instanceof Subscription
+              ? subscriptionPolicy.violation((Subscription) patched)
+              : "patched resource is not a Subscription";
+        } catch (InvalidRequestException | DataFormatException e) {
+          return "JSON Patch cannot be applied";
+        }
+      }
+    }
+    return "no Subscription to patch";
+  }
+
+  private static boolean isSubscriptionWrite(
+      Bundle.@Nullable HTTPVerb verb, @Nullable String type) {
+    return verb != null && isSubscriptionWrite(RequestTypeEnum.valueOf(verb.name()), type);
+  }
+
+  private static boolean isSubscriptionWrite(
+      @Nullable RequestTypeEnum method, @Nullable String type) {
+    return SUBSCRIPTION.equals(type)
+        && (method == RequestTypeEnum.POST
+            || method == RequestTypeEnum.PUT
+            || method == RequestTypeEnum.PATCH);
+  }
+
+  private static @Nullable String firstSegment(@Nullable String url) {
+    if (url == null) {
+      return null;
+    }
+    int end = url.indexOf('?');
+    return Splitter.on('/').splitToList(stripSlashes(end < 0 ? url : url.substring(0, end))).get(0);
   }
 
   // ---- Target classification ----
@@ -686,6 +792,8 @@ public class OrgScopedAccessChecker implements AccessChecker {
 
     private final IamProviderService iamProviderService;
     private final OrgScopeService orgScopeService;
+    private final SubscriptionPolicy subscriptionPolicy =
+        SubscriptionPolicy.parse(System.getenv(SUBSCRIPTION_HOSTS_ENV));
 
     @Autowired
     public Factory(IamProviderService iamProviderService, OrgScopeService orgScopeService) {
@@ -732,7 +840,8 @@ public class OrgScopedAccessChecker implements AccessChecker {
           orgScopeService,
           search,
           patientFinder,
-          fhirContext);
+          fhirContext,
+          subscriptionPolicy);
     }
 
     private boolean isExempt(Map<String, Object> claims) {
