@@ -185,9 +185,28 @@ class OrgScopedAccessCheckerTest {
 
   @Test
   void checkAccess_Rule4TypeSearch_DeniesWithTypeNotScopable() {
-    givenRequest(RequestTypeEnum.GET, "Group", null, null);
+    givenRequest(RequestTypeEnum.GET, "Schedule", null, null);
 
     assertDenied(checker(SCOPE_A).checkAccess(request), DenyReason.TYPE_NOT_SCOPABLE);
+  }
+
+  @Test
+  void groupIsScopedByItsPatientMembersOrganization() {
+    givenRequest(RequestTypeEnum.GET, "Group", null, null);
+
+    RequestMutation mutation = mutationOf(checker(SCOPE_A).checkAccess(request));
+
+    assertEquals(
+        Map.of("member:Patient.organization", List.of("Organization/org-a")),
+        mutation.getAdditionalQueryParams());
+
+    givenRequest(RequestTypeEnum.GET, "Group", "household-a", null);
+    givenInScope("Group", "household-a", "member:Patient.organization", true);
+    assertGranted(checker(SCOPE_A).checkAccess(request));
+
+    givenRequest(RequestTypeEnum.GET, "Group", "decoy", null);
+    givenInScope("Group", "decoy", "member:Patient.organization", false);
+    assertDenied(checker(SCOPE_A).checkAccess(request), DenyReason.OUT_OF_SCOPE);
   }
 
   // ---- Reads and deletes by id ----
@@ -418,7 +437,7 @@ class OrgScopedAccessCheckerTest {
 
   @Test
   void checkAccess_PatchRule4Type_DeniesWithTypeNotScopable() {
-    givenRequest(RequestTypeEnum.PATCH, "Group", "g-1", null);
+    givenRequest(RequestTypeEnum.PATCH, "Schedule", "s-1", null);
     givenJsonPatch("[{\"op\":\"add\",\"path\":\"/active\",\"value\":true}]");
 
     assertDenied(checker(SCOPE_A).checkAccess(request), DenyReason.TYPE_NOT_SCOPABLE);

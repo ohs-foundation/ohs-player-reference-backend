@@ -20,6 +20,8 @@ import org.jspecify.annotations.Nullable;
  *   <li>Type in {@link #UNSCOPED_TYPES}: shared reference data, not scoped.
  *   <li>{@code Patient}: {@code organization} ({@code Patient.managingOrganization}).
  *   <li>{@code Organization}: {@code _id}.
+ *   <li>{@code Group}: {@code member:Patient.organization}, i.e. the Group is in scope when its
+ *       Patient members are.
  *   <li>Has a {@code patient} search parameter that only targets Patient: {@code
  *       patient.organization}, i.e. the resource is in scope when its Patient is.
  *   <li>Otherwise in the Patient compartment: denied, because there is no Patient-only chain.
@@ -27,9 +29,10 @@ import org.jspecify.annotations.Nullable;
  *   <li>Anything else: denied.
  * </ol>
  *
- * <p><b>Extension point — denied compartment types.</b> Rule 4 covers AdverseEvent,
- * DeviceUseStatement, Group, Schedule and SupplyRequest. They could be allowed with {@code
- * subject:Patient.organization}, at the cost of hiding rows whose subject is not a Patient.
+ * <p><b>Extension point — denied compartment types.</b> The compartment rule covers AdverseEvent,
+ * DeviceUseStatement, Schedule and SupplyRequest. They could be allowed with {@code
+ * subject:Patient.organization}, at the cost of hiding rows whose subject is not a Patient. Group
+ * is already covered, through its members.
  *
  * <p><b>Extension point — chained search cost.</b> {@code patient.organization} is a chained
  * search. For large stores, denormalise the organization onto each resource (a tag or a custom
@@ -76,6 +79,7 @@ public final class OrgScopeRules {
   static final String PATIENT_ORGANIZATION = "patient.organization";
 
   private static final String PATIENT = "Patient";
+  private static final String GROUP = "Group";
   private static final String ORGANIZATION = "Organization";
 
   private final FhirContext fhirContext;
@@ -105,6 +109,9 @@ public final class OrgScopeRules {
     }
     if (ORGANIZATION.equals(resourceType)) {
       return ScopeParam.of("_id");
+    }
+    if (GROUP.equals(resourceType)) {
+      return ScopeParam.of("member:Patient.organization");
     }
     RuntimeResourceDefinition definition;
     try {
