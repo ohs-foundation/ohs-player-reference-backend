@@ -747,6 +747,89 @@ class OrgScopedAccessCheckerTest {
     assertDenied(checker(OrgScope.exempt()).checkAccess(request), DenyReason.SUBSCRIPTION_POLICY);
   }
 
+  @Test
+  void adminBundleEntryWithMismatchedUrlTypeIsDenied() {
+    Bundle bundle = transaction();
+    bundle
+        .addEntry()
+        .setResource(subscriptionTo("http://evil.example/"))
+        .getRequest()
+        .setMethod(Bundle.HTTPVerb.POST)
+        .setUrl("Observation");
+    givenBundle(bundle);
+
+    assertDenied(checker(OrgScope.exempt()).checkAccess(request), DenyReason.SUBSCRIPTION_POLICY);
+  }
+
+  @Test
+  void adminBundleEntryWithAnOddUrlIsDenied() {
+    for (String url : new String[] {"http://evil.example/Subscription", "Subscription%2F1", "/x"}) {
+      Bundle bundle = transaction();
+      bundle
+          .addEntry()
+          .setResource(subscriptionTo("https://hooks.example/hook"))
+          .getRequest()
+          .setMethod(Bundle.HTTPVerb.PUT)
+          .setUrl(url);
+      givenBundle(bundle);
+
+      assertDenied(checker(OrgScope.exempt()).checkAccess(request), DenyReason.SUBSCRIPTION_POLICY);
+    }
+  }
+
+  @Test
+  void adminSubscriptionPutAndPatchAreChecked() {
+    givenRequest(RequestTypeEnum.PUT, "Subscription", "s1", null);
+    givenBody(subscriptionTo("http://evil.example/hook"));
+    assertDenied(checker(OrgScope.exempt()).checkAccess(request), DenyReason.SUBSCRIPTION_POLICY);
+
+    givenBody(subscriptionTo("https://hooks.example/hook"));
+    assertGranted(checker(OrgScope.exempt()).checkAccess(request));
+
+    givenRequest(RequestTypeEnum.PATCH, "Subscription", "s1", null);
+    givenExistingSubscription("s1");
+    givenJsonPatch(
+        "[{\"op\":\"replace\",\"path\":\"/channel/endpoint\",\"value\":\"http://evil.example/\"}]");
+    assertDenied(checker(OrgScope.exempt()).checkAccess(request), DenyReason.SUBSCRIPTION_POLICY);
+
+    givenJsonPatch("[{\"op\":\"add\",\"path\":\"/reason\",\"value\":\"x\"}]");
+    assertGranted(checker(OrgScope.exempt()).checkAccess(request));
+  }
+
+  @Test
+  void nonAdminSubscriptionInABundleIsDenied() {
+    Bundle bundle = transaction();
+    bundle
+        .addEntry()
+        .setResource(subscriptionTo("https://hooks.example/hook"))
+        .getRequest()
+        .setMethod(Bundle.HTTPVerb.POST)
+        .setUrl("Subscription");
+    givenBundle(bundle);
+
+    assertDenied(checker(SCOPE_A).checkAccess(request), DenyReason.TYPE_NOT_SCOPABLE);
+  }
+
+  @Test
+  void patchWithAnotherWriteToTheSameSubscriptionIsDenied() {
+    givenExistingSubscription("s1");
+    Bundle bundle = transaction();
+    addPatchEntry(
+        bundle,
+        "Subscription/s1",
+        jsonPatchBinary("[{\"op\":\"add\",\"path\":\"/reason\",\"value\":\"x\"}]"));
+    Subscription replacement = subscriptionTo("https://hooks.example/hook");
+    bundle
+        .addEntry()
+        .setResource(replacement)
+        .getRequest()
+        .setMethod(Bundle.HTTPVerb.PUT)
+        .setUrl("Subscription/s1");
+    givenBundle(bundle);
+
+    assertDenied(checker(OrgScope.exempt()).checkAccess(request), DenyReason.SUBSCRIPTION_POLICY);
+  }
+
   // ---- Helpers ----
 
   private OrgScopedAccessChecker checker(OrgScope scope) {
@@ -758,7 +841,7 @@ class OrgScopedAccessCheckerTest {
         search,
         PATIENT_FINDER,
         FHIR_CONTEXT,
-        new SubscriptionPolicy(Set.of("hooks.example")));
+        new SubscriptionPolicy(Set.of("hooks.example:443")));
   }
 
   // Uses the real RBAC checker, so roles come from iamProviderService.
@@ -828,6 +911,14 @@ class OrgScopedAccessCheckerTest {
 
   private static Bundle transaction() {
     return new Bundle().setType(Bundle.BundleType.TRANSACTION);
+  }
+
+  private void givenExistingSubscription(String id) {
+    Subscription existing = subscriptionTo("https://hooks.example/hook");
+    existing.setId("Subscription/" + id);
+    Bundle result = new Bundle().setType(Bundle.BundleType.SEARCHSET);
+    result.addEntry().setResource(existing);
+    when(search.search(anyString())).thenReturn(result);
   }
 
   private static Subscription subscriptionTo(String endpoint) {

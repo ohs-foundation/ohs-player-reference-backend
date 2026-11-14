@@ -11,26 +11,35 @@ import org.jspecify.annotations.Nullable;
 
 /**
  * What a Subscription may ask the server to do, however privileged its creator: notify an
- * allow-listed host over {@code rest-hook}, with no payload (the receiver fetches by id through the
- * gateway) and no headers (which could carry credentials).
+ * allow-listed {@code host:port} over {@code rest-hook}, with no payload (the receiver fetches by
+ * id through the gateway), no headers (which could carry credentials), and nothing that selects
+ * another delivery mode (profiles, extensions, contained resources). Applies only under {@code
+ * org_scoped_access}.
  */
 final class SubscriptionPolicy {
 
-  private final Set<String> allowedHosts;
+  private static final int HTTP_PORT = 80;
+  private static final int HTTPS_PORT = 443;
 
-  SubscriptionPolicy(Set<String> allowedHosts) {
-    this.allowedHosts = allowedHosts;
+  private final Set<String> allowedEndpoints;
+
+  /** Each entry is a lower-case {@code host:port}. */
+  SubscriptionPolicy(Set<String> allowedEndpoints) {
+    this.allowedEndpoints = allowedEndpoints;
   }
 
-  /** From a comma-separated host list; {@code null} or blank allows no host. */
-  static SubscriptionPolicy parse(@Nullable String hosts) {
-    if (hosts == null) {
+  /**
+   * From a comma-separated list of {@code host:port}; {@code null}, blank and entries without a
+   * port allow nothing.
+   */
+  static SubscriptionPolicy parse(@Nullable String endpoints) {
+    if (endpoints == null) {
       return new SubscriptionPolicy(Set.of());
     }
     return new SubscriptionPolicy(
-        Arrays.stream(hosts.split(","))
-            .map(host -> host.trim().toLowerCase(Locale.ROOT))
-            .filter(host -> !host.isEmpty())
+        Arrays.stream(endpoints.split(","))
+            .map(entry -> entry.trim().toLowerCase(Locale.ROOT))
+            .filter(entry -> entry.matches("[^:/@]+:\\d{1,5}"))
             .collect(Collectors.toUnmodifiableSet()));
   }
 
@@ -46,24 +55,40 @@ final class SubscriptionPolicy {
     if (channel.hasHeader()) {
       return "channel.header must be absent";
     }
-    String host = hostOf(channel.getEndpoint());
-    if (host == null || !allowedHosts.contains(host)) {
-      return "channel.endpoint host is not allowed";
+    if (subscription.getMeta().hasProfile()
+        || subscription.hasExtension()
+        || subscription.hasModifierExtension()
+        || !subscription.getContained().isEmpty()
+        || channel.hasExtension()
+        || channel.hasModifierExtension()
+        || channel.getEndpointElement().hasExtension()
+        || channel.getPayloadElement().hasExtension()) {
+      return "profiles, extensions and contained resources must be absent";
+    }
+    if (!isAllowed(channel.getEndpoint())) {
+      return "channel.endpoint is not allowed";
     }
     return null;
   }
 
-  private static @Nullable String hostOf(@Nullable String endpoint) {
+  private boolean isAllowed(@Nullable String endpoint) {
     if (endpoint == null) {
-      return null;
+      return false;
     }
     try {
       URI uri = new URI(endpoint);
-      String scheme = uri.getScheme();
-      boolean web = "http".equalsIgnoreCase(scheme) || "https".equalsIgnoreCase(scheme);
-      return web && uri.getHost() != null ? uri.getHost().toLowerCase(Locale.ROOT) : null;
+      String scheme = uri.getScheme() == null ? "" : uri.getScheme().toLowerCase(Locale.ROOT);
+      boolean https = scheme.equals("https");
+      if ((!https && !scheme.equals("http"))
+          || uri.getHost() == null
+          || uri.getRawUserInfo() != null
+          || uri.getRawFragment() != null) {
+        return false;
+      }
+      int port = uri.getPort() >= 0 ? uri.getPort() : (https ? HTTPS_PORT : HTTP_PORT);
+      return allowedEndpoints.contains(uri.getHost().toLowerCase(Locale.ROOT) + ":" + port);
     } catch (URISyntaxException e) {
-      return null;
+      return false;
     }
   }
 }

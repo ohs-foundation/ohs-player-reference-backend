@@ -32,6 +32,7 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import javax.inject.Named;
 import org.hl7.fhir.instance.model.api.IBaseResource;
@@ -104,6 +105,8 @@ public class OrgScopedAccessChecker implements AccessChecker {
   private static final Pattern FHIR_ID = Pattern.compile("[A-Za-z0-9\\-.]{1,64}");
   private static final String ORGANIZATION = "Organization";
   private static final String SUBSCRIPTION = "Subscription";
+  private static final Pattern ENTRY_URL =
+      Pattern.compile("([A-Za-z]{1,64})(?:/([A-Za-z0-9\\-.]{1,64}))?");
   private static final String SUBSCRIPTION_HOSTS_ENV = "SUBSCRIPTION_ALLOWED_HOSTS";
   private static final String HISTORY = "_history";
   private static final String CONTENT_TYPE = "Content-Type";
@@ -267,20 +270,67 @@ public class OrgScopedAccessChecker implements AccessChecker {
       } catch (DataFormatException | IllegalArgumentException e) {
         throw new InvalidRequestException("Request body is not a valid FHIR Bundle", e);
       }
-      List<Bundle.BundleEntryComponent> entries = bundle.getEntry();
-      for (int i = 0; i < entries.size(); i++) {
-        Bundle.BundleEntryRequestComponent entryRequest = entries.get(i).getRequest();
-        if (isSubscriptionWrite(entryRequest.getMethod(), firstSegment(entryRequest.getUrl()))) {
-          String violation = writeViolation(entryTarget(entries.get(i), i));
+      return bundleSubscriptionViolation(bundle.getEntry());
+    }
+    if (isSubscriptionWrite(method, type)) {
+      return writeViolation(topLevelTarget(request, description));
+    }
+    return null;
+  }
+
+  /**
+   * HAPI stores a POST or PUT entry through the DAO of the resource's type, not the URL's, so both
+   * must agree and both are checked.
+   */
+  private @Nullable String bundleSubscriptionViolation(List<Bundle.BundleEntryComponent> entries) {
+    Map<String, Integer> writesPerSubscription = new HashMap<>();
+    for (Bundle.BundleEntryComponent entry : entries) {
+      Bundle.BundleEntryRequestComponent request = entry.getRequest();
+      Matcher url = ENTRY_URL.matcher(request.hasUrl() ? request.getUrl() : "");
+      if (request.getMethod() != null
+          && request.getMethod() != Bundle.HTTPVerb.GET
+          && url.matches()
+          && SUBSCRIPTION.equals(url.group(1))
+          && url.group(2) != null) {
+        writesPerSubscription.merge(url.group(2), 1, Integer::sum);
+      }
+    }
+    for (int i = 0; i < entries.size(); i++) {
+      Bundle.BundleEntryComponent entry = entries.get(i);
+      Bundle.BundleEntryRequestComponent request = entry.getRequest();
+      Bundle.HTTPVerb verb = request.getMethod();
+      if (verb != Bundle.HTTPVerb.POST
+          && verb != Bundle.HTTPVerb.PUT
+          && verb != Bundle.HTTPVerb.PATCH) {
+        continue;
+      }
+      Matcher url = ENTRY_URL.matcher(request.hasUrl() ? request.getUrl() : "");
+      if (!url.matches()) {
+        return "entry URL is not a relative Type or Type/id";
+      }
+      String urlType = url.group(1);
+      Resource resource = entry.getResource();
+      if (verb == Bundle.HTTPVerb.PATCH) {
+        if (SUBSCRIPTION.equals(urlType)) {
+          if (writesPerSubscription.getOrDefault(url.group(2), 0) > 1) {
+            return "Subscription patched alongside another write";
+          }
+          String violation = writeViolation(entryTarget(entry, i));
           if (violation != null) {
             return violation;
           }
         }
+        continue;
       }
-      return null;
-    }
-    if (isSubscriptionWrite(method, type)) {
-      return writeViolation(topLevelTarget(request, description));
+      if (resource != null && !urlType.equals(resource.fhirType())) {
+        return "entry URL type differs from the resource type";
+      }
+      if (SUBSCRIPTION.equals(urlType)) {
+        String violation = writeViolation(entryTarget(entry, i));
+        if (violation != null) {
+          return violation;
+        }
+      }
     }
     return null;
   }
@@ -320,24 +370,11 @@ public class OrgScopedAccessChecker implements AccessChecker {
   }
 
   private static boolean isSubscriptionWrite(
-      Bundle.@Nullable HTTPVerb verb, @Nullable String type) {
-    return verb != null && isSubscriptionWrite(RequestTypeEnum.valueOf(verb.name()), type);
-  }
-
-  private static boolean isSubscriptionWrite(
       @Nullable RequestTypeEnum method, @Nullable String type) {
     return SUBSCRIPTION.equals(type)
         && (method == RequestTypeEnum.POST
             || method == RequestTypeEnum.PUT
             || method == RequestTypeEnum.PATCH);
-  }
-
-  private static @Nullable String firstSegment(@Nullable String url) {
-    if (url == null) {
-      return null;
-    }
-    int end = url.indexOf('?');
-    return Splitter.on('/').splitToList(stripSlashes(end < 0 ? url : url.substring(0, end))).get(0);
   }
 
   // ---- Target classification ----
