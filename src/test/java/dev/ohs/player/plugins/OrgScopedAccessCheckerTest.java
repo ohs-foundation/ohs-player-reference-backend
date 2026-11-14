@@ -36,6 +36,7 @@ import java.util.Set;
 import org.hl7.fhir.r4.model.Binary;
 import org.hl7.fhir.r4.model.Bundle;
 import org.hl7.fhir.r4.model.Encounter;
+import org.hl7.fhir.r4.model.Group;
 import org.hl7.fhir.r4.model.IdType;
 import org.hl7.fhir.r4.model.Observation;
 import org.hl7.fhir.r4.model.Parameters;
@@ -444,6 +445,53 @@ class OrgScopedAccessCheckerTest {
   }
 
   @Test
+  void groupWriteWithAllPatientMembersInScopeIsGranted() {
+    givenRequest(RequestTypeEnum.PUT, "Group", "household-a", null);
+    givenBody(groupOf("Patient/p-a", "Patient/p-a2", "RelatedPerson/rp-x"));
+    givenInScope("Patient", "p-a", "organization", true);
+    givenInScope("Patient", "p-a2", "organization", true);
+    givenInScope("Group", "household-a", "member:Patient.organization", true);
+
+    assertGranted(checker(SCOPE_A).checkAccess(request));
+
+    Bundle bundle = transaction();
+    bundle
+        .addEntry()
+        .setFullUrl(PATIENT_URN)
+        .setResource(patientManagedBy("org-a"))
+        .getRequest()
+        .setMethod(Bundle.HTTPVerb.POST)
+        .setUrl("Patient");
+    bundle
+        .addEntry()
+        .setResource(groupOf(PATIENT_URN, "Patient/p-a"))
+        .getRequest()
+        .setMethod(Bundle.HTTPVerb.POST)
+        .setUrl("Group");
+    givenBundle(bundle);
+
+    assertGranted(checker(SCOPE_A).checkAccess(request));
+  }
+
+  @Test
+  void groupWriteWithAnOutOfScopePatientMemberIsDenied() {
+    givenRequest(RequestTypeEnum.POST, "Group", null, null);
+    givenBody(groupOf("Patient/p-a", "Patient/p-b"));
+    givenInScope("Patient", "p-a", "organization", true);
+    givenInScope("Patient", "p-b", "organization", false);
+
+    assertDenied(checker(SCOPE_A).checkAccess(request), DenyReason.OUT_OF_SCOPE);
+  }
+
+  @Test
+  void groupWriteWithNoPatientMemberIsDenied() {
+    givenRequest(RequestTypeEnum.POST, "Group", null, null);
+    givenBody(groupOf("RelatedPerson/rp-x"));
+
+    assertDenied(checker(SCOPE_A).checkAccess(request), DenyReason.NO_PATIENT_REFERENCE);
+  }
+
+  @Test
   void checkAccess_FhirPathPatch_DeniesWithUnsupported() {
     givenRequest(RequestTypeEnum.PATCH, "Patient", "p-a", null);
     when(request.getHeader("Content-Type")).thenReturn("application/fhir+json");
@@ -732,6 +780,14 @@ class OrgScopedAccessCheckerTest {
     Patient patient = new Patient();
     patient.setManagingOrganization(new Reference("Organization/" + organizationId));
     return patient;
+  }
+
+  private static Group groupOf(String... members) {
+    Group group = new Group();
+    for (String member : members) {
+      group.addMember().setEntity(new Reference(member));
+    }
+    return group;
   }
 
   private static Encounter encounterFor(String patientReference) {

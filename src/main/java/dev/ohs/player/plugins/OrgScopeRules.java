@@ -20,8 +20,9 @@ import org.jspecify.annotations.Nullable;
  *   <li>Type in {@link #UNSCOPED_TYPES}: shared reference data, not scoped.
  *   <li>{@code Patient}: {@code organization} ({@code Patient.managingOrganization}).
  *   <li>{@code Organization}: {@code _id}.
- *   <li>{@code Group}: {@code member:Patient.organization}, i.e. the Group is in scope when its
- *       Patient members are.
+ *   <li>{@code Group}: {@code member:Patient.organization}. A read matches when any Patient member
+ *       is in scope, since a chained search has no "all" quantifier; a write needs every Patient
+ *       member in scope.
  *   <li>Has a {@code patient} search parameter that only targets Patient: {@code
  *       patient.organization}, i.e. the resource is in scope when its Patient is.
  *   <li>Otherwise in the Patient compartment: denied, because there is no Patient-only chain.
@@ -78,6 +79,8 @@ public final class OrgScopeRules {
 
   static final String PATIENT_ORGANIZATION = "patient.organization";
 
+  static final String GROUP_MEMBER_ORGANIZATION = "member:Patient.organization";
+
   private static final String PATIENT = "Patient";
   private static final String GROUP = "Group";
   private static final String ORGANIZATION = "Organization";
@@ -111,7 +114,7 @@ public final class OrgScopeRules {
       return ScopeParam.of("_id");
     }
     if (GROUP.equals(resourceType)) {
-      return ScopeParam.of("member:Patient.organization");
+      return ScopeParam.of(GROUP_MEMBER_ORGANIZATION);
     }
     RuntimeResourceDefinition definition;
     try {

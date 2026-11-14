@@ -39,6 +39,7 @@ import org.hl7.fhir.instance.model.api.IIdType;
 import org.hl7.fhir.r4.model.Binary;
 import org.hl7.fhir.r4.model.Bundle;
 import org.hl7.fhir.r4.model.DomainResource;
+import org.hl7.fhir.r4.model.Group;
 import org.hl7.fhir.r4.model.IdType;
 import org.hl7.fhir.r4.model.Patient;
 import org.hl7.fhir.r4.model.Resource;
@@ -584,12 +585,17 @@ public class OrgScopedAccessChecker implements AccessChecker {
       return null;
     }
     ScopeParam scopeParam = rules.scopeParamFor(type);
-    if (scopeParam.kind() != ScopeParam.Kind.PARAM
-        || !OrgScopeRules.PATIENT_ORGANIZATION.equals(scopeParam.param())
-        || !(body instanceof DomainResource)) {
+    if (scopeParam.kind() != ScopeParam.Kind.PARAM || !(body instanceof DomainResource)) {
       return DenyReason.TYPE_NOT_SCOPABLE;
     }
-    Set<String> patients = patientReferences((DomainResource) body, typesByFullUrl);
+    Set<String> patients;
+    if (OrgScopeRules.PATIENT_ORGANIZATION.equals(scopeParam.param())) {
+      patients = patientReferences((DomainResource) body, typesByFullUrl);
+    } else if (OrgScopeRules.GROUP_MEMBER_ORGANIZATION.equals(scopeParam.param())) {
+      patients = memberPatientReferences((Group) body, typesByFullUrl);
+    } else {
+      return DenyReason.TYPE_NOT_SCOPABLE;
+    }
     if (patients.isEmpty()) {
       return DenyReason.NO_PATIENT_REFERENCE;
     }
@@ -609,20 +615,39 @@ public class OrgScopedAccessChecker implements AccessChecker {
   private Set<String> patientReferences(DomainResource body, Map<String, String> typesByFullUrl) {
     Set<String> patients = new LinkedHashSet<>();
     for (String value : patientFinder.findPatientIds(body)) {
-      if (value.startsWith("urn:")) {
-        String targetType = typesByFullUrl.get(value);
-        if (targetType == null || PATIENT.equals(targetType)) {
-          patients.add(value);
-        }
-        continue;
-      }
-      IdType reference = new IdType(value);
-      if (PATIENT.equals(reference.getResourceType()) && reference.hasIdPart()) {
-        // Absolute references keep their full value so they never match a local Patient.
-        patients.add(reference.isAbsolute() ? value : reference.getIdPart());
-      }
+      addPatientReference(value, typesByFullUrl, patients);
     }
     return patients;
+  }
+
+  /** The Patients among a Group's members; members of other types are ignored. */
+  private static Set<String> memberPatientReferences(
+      Group group, Map<String, String> typesByFullUrl) {
+    Set<String> patients = new LinkedHashSet<>();
+    for (Group.GroupMemberComponent member : group.getMember()) {
+      addPatientReference(
+          member.getEntity().getReferenceElement().getValue(), typesByFullUrl, patients);
+    }
+    return patients;
+  }
+
+  private static void addPatientReference(
+      @Nullable String value, Map<String, String> typesByFullUrl, Set<String> patients) {
+    if (value == null) {
+      return;
+    }
+    if (value.startsWith("urn:")) {
+      String targetType = typesByFullUrl.get(value);
+      if (targetType == null || PATIENT.equals(targetType)) {
+        patients.add(value);
+      }
+      return;
+    }
+    IdType reference = new IdType(value);
+    if (PATIENT.equals(reference.getResourceType()) && reference.hasIdPart()) {
+      // Absolute references keep their full value so they never match a local Patient.
+      patients.add(reference.isAbsolute() ? value : reference.getIdPart());
+    }
   }
 
   private boolean isPatientInScope(String patient, Set<String> bundlePatients) {
