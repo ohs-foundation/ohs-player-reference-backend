@@ -44,6 +44,7 @@ import org.hl7.fhir.r4.model.Patient;
 import org.hl7.fhir.r4.model.Reference;
 import org.hl7.fhir.r4.model.Resource;
 import org.hl7.fhir.r4.model.Subscription;
+import org.hl7.fhir.r4.model.Task;
 import org.jspecify.annotations.Nullable;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -513,6 +514,24 @@ class OrgScopedAccessCheckerTest {
     givenRequest(RequestTypeEnum.DELETE, "Group", "own", null);
 
     assertGranted(checker(SCOPE_A).checkAccess(request));
+  }
+
+  @Test
+  void taskWriteIsScopedByThePatientItIsFor() {
+    givenInScope("Patient", "p-a", "organization", true);
+    givenInScope("Patient", "p-b", "organization", false);
+
+    givenRequest(RequestTypeEnum.PUT, "Task", "reminder-a", null);
+    givenBody(taskFor("Patient/p-a"));
+    assertGranted(checker(SCOPE_A).checkAccess(request));
+
+    givenRequest(RequestTypeEnum.POST, "Task", null, null);
+    givenBody(taskFor("Patient/p-b"));
+    assertDenied(checker(SCOPE_A).checkAccess(request), DenyReason.OUT_OF_SCOPE);
+
+    givenRequest(RequestTypeEnum.POST, "Task", null, null);
+    givenBody(taskFor("Group/household-a"));
+    assertDenied(checker(SCOPE_A).checkAccess(request), DenyReason.NO_PATIENT_REFERENCE);
   }
 
   @Test
@@ -1023,6 +1042,12 @@ class OrgScopedAccessCheckerTest {
       group.addMember().setEntity(new Reference(member));
     }
     return group;
+  }
+
+  private static Task taskFor(String reference) {
+    Task task = new Task();
+    task.setFor(new Reference(reference));
+    return task;
   }
 
   private static Encounter encounterFor(String patientReference) {

@@ -45,6 +45,7 @@ import org.hl7.fhir.r4.model.IdType;
 import org.hl7.fhir.r4.model.Patient;
 import org.hl7.fhir.r4.model.Resource;
 import org.hl7.fhir.r4.model.Subscription;
+import org.hl7.fhir.r4.model.Task;
 import org.jspecify.annotations.Nullable;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -810,6 +811,12 @@ public class OrgScopedAccessChecker implements AccessChecker {
     Set<String> patients = new LinkedHashSet<>();
     for (String value : patientFinder.findPatientIds(body)) {
       addPatientReference(value, typesByFullUrl, patients);
+    }
+    // R4's Patient compartment leaves Task out; its patient search parameter, which scopes reads,
+    // is Task.for.
+    if (body instanceof Task) {
+      addPatientReference(
+          ((Task) body).getFor().getReferenceElement().getValue(), typesByFullUrl, patients);
     }
     return patients;
   }
