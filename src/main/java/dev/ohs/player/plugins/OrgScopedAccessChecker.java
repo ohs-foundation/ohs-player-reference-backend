@@ -97,6 +97,7 @@ public class OrgScopedAccessChecker implements AccessChecker {
   static final String EXEMPT_ROLE = "ORG_SCOPE_EXEMPT";
 
   private static final String PATIENT = "Patient";
+  private static final String FHIR_USER_CLAIM = "fhirUser";
   private static final String ORGANIZATION = "Organization";
   private static final String HISTORY = "_history";
   private static final String CONTENT_TYPE = "Content-Type";
@@ -674,6 +675,11 @@ public class OrgScopedAccessChecker implements AccessChecker {
               .create(jwt, httpFhirClient, fhirContext, patientFinder);
       Map<String, Object> claims = OhsPlayerAccessChecker.extractClaims(jwt);
       GatewayFhirSearch search = new GatewayFhirSearch(httpFhirClient, fhirContext);
+      Object fhirUser = claims.get(FHIR_USER_CLAIM);
+      if (fhirUser instanceof String && ((String) fhirUser).startsWith(PATIENT + "/")) {
+        String patientId = ((String) fhirUser).substring(PATIENT.length() + 1);
+        return new HouseholdAccessChecker(roleChecker, patientId, search, fhirContext);
+      }
       OrgScope scope =
           isExempt(claims)
               ? OrgScope.exempt()
