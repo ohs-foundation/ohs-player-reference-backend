@@ -5,6 +5,7 @@ import ca.uhn.fhir.context.RuntimeResourceDefinition;
 import ca.uhn.fhir.context.RuntimeSearchParam;
 import ca.uhn.fhir.parser.DataFormatException;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
@@ -86,7 +87,10 @@ public final class OrgScopeRules {
   /** Returns the first search parameter that cannot be scoped, or {@code null} if there is none. */
   static @Nullable String unscopableParameter(Map<String, String[]> parameters) {
     return parameters.keySet().stream()
-        .filter(name -> UNSCOPABLE_PARAM_PREFIXES.stream().anyMatch(name::startsWith))
+        .filter(
+            name ->
+                UNSCOPABLE_PARAM_PREFIXES.stream()
+                    .anyMatch(name.toLowerCase(Locale.ROOT)::startsWith))
         .findFirst()
         .orElse(null);
   }

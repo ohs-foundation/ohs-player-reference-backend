@@ -140,7 +140,9 @@ class OrgScopedAccessCheckerTest {
           {"Patient", "_include:iterate"},
           {"Encounter", "_revinclude:iterate"},
           {"Patient", "_has:Encounter:patient:status"},
-          {"Patient", "_filter"}
+          {"Patient", "_filter"},
+          {"Patient", "_containedType"},
+          {"Practitioner", "_REVINCLUDE"}
         }) {
       givenRequest(RequestTypeEnum.GET, search[0], null, null);
       when(request.getParameters()).thenReturn(Map.of(search[1], new String[] {"*"}));

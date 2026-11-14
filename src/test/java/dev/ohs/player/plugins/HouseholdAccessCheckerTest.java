@@ -159,7 +159,9 @@ class HouseholdAccessCheckerTest {
           {"Patient", "_include:iterate"},
           {"Immunization", "_revinclude:iterate"},
           {"Patient", "_has:Immunization:patient:status"},
-          {"Group", "_include:recurse"}
+          {"Group", "_include:recurse"},
+          {"Patient", "_contained"},
+          {"Practitioner", "_Include"}
         }) {
       givenRequest(RequestTypeEnum.GET, search[0], null);
       when(request.getParameters()).thenReturn(Map.of(search[1], new String[] {"*"}));
