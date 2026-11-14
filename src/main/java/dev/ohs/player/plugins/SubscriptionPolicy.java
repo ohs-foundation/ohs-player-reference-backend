@@ -6,8 +6,15 @@ import java.util.Arrays;
 import java.util.Locale;
 import java.util.Set;
 import java.util.stream.Collectors;
+import org.hl7.fhir.r4.model.BackboneElement;
+import org.hl7.fhir.r4.model.Base;
+import org.hl7.fhir.r4.model.DomainResource;
+import org.hl7.fhir.r4.model.Element;
+import org.hl7.fhir.r4.model.Property;
 import org.hl7.fhir.r4.model.Subscription;
 import org.jspecify.annotations.Nullable;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 /**
  * What a Subscription may ask the server to do, however privileged its creator: notify an
@@ -18,6 +25,7 @@ import org.jspecify.annotations.Nullable;
  */
 final class SubscriptionPolicy {
 
+  private static final Logger logger = LoggerFactory.getLogger(SubscriptionPolicy.class);
   private static final int HTTP_PORT = 80;
   private static final int HTTPS_PORT = 443;
 
@@ -39,7 +47,15 @@ final class SubscriptionPolicy {
     return new SubscriptionPolicy(
         Arrays.stream(endpoints.split(","))
             .map(entry -> entry.trim().toLowerCase(Locale.ROOT))
-            .filter(entry -> entry.matches("[^:/@]+:\\d{1,5}"))
+            .filter(entry -> !entry.isEmpty())
+            .filter(
+                entry -> {
+                  boolean valid = entry.matches("[^:/@]+:\\d{1,5}");
+                  if (!valid) {
+                    logger.warn("Ignoring Subscription endpoint {}: expected host:port", entry);
+                  }
+                  return valid;
+                })
             .collect(Collectors.toUnmodifiableSet()));
   }
 
@@ -56,19 +72,36 @@ final class SubscriptionPolicy {
       return "channel.header must be absent";
     }
     if (subscription.getMeta().hasProfile()
-        || subscription.hasExtension()
-        || subscription.hasModifierExtension()
         || !subscription.getContained().isEmpty()
-        || channel.hasExtension()
-        || channel.hasModifierExtension()
-        || channel.getEndpointElement().hasExtension()
-        || channel.getPayloadElement().hasExtension()) {
+        || hasAnyExtension(subscription)) {
       return "profiles, extensions and contained resources must be absent";
     }
     if (!isAllowed(channel.getEndpoint())) {
       return "channel.endpoint is not allowed";
     }
     return null;
+  }
+
+  private static boolean hasAnyExtension(Base base) {
+    if (base instanceof DomainResource
+        && (((DomainResource) base).hasExtension()
+            || ((DomainResource) base).hasModifierExtension())) {
+      return true;
+    }
+    if (base instanceof Element && ((Element) base).hasExtension()) {
+      return true;
+    }
+    if (base instanceof BackboneElement && ((BackboneElement) base).hasModifierExtension()) {
+      return true;
+    }
+    for (Property property : base.children()) {
+      for (Base value : property.getValues()) {
+        if (hasAnyExtension(value)) {
+          return true;
+        }
+      }
+    }
+    return false;
   }
 
   private boolean isAllowed(@Nullable String endpoint) {

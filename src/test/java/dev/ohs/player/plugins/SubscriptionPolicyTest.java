@@ -75,6 +75,23 @@ class SubscriptionPolicyTest {
     contained.addContained(new Patient());
     assertNotNull(POLICY.violation(contained));
 
+    Subscription statusExtension = subscriptionTo("http://hook.example:8080/hook");
+    statusExtension.getStatusElement().addExtension("http://example.org/x", new StringType("y"));
+    assertNotNull(POLICY.violation(statusExtension));
+
+    Subscription criteriaExtension = subscriptionTo("http://hook.example:8080/hook");
+    criteriaExtension
+        .getCriteriaElement()
+        .addExtension("http://example.org/x", new StringType("y"));
+    assertNotNull(POLICY.violation(criteriaExtension));
+
+    Subscription typeExtension = subscriptionTo("http://hook.example:8080/hook");
+    typeExtension
+        .getChannel()
+        .getTypeElement()
+        .addExtension("http://example.org/x", new StringType("y"));
+    assertNotNull(POLICY.violation(typeExtension));
+
     Subscription other = subscriptionTo("http://hook.example:8080/hook");
     other.getChannel().setType(Subscription.SubscriptionChannelType.EMAIL);
     assertNotNull(POLICY.violation(other));
