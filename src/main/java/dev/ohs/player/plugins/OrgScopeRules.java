@@ -5,6 +5,8 @@ import ca.uhn.fhir.context.RuntimeResourceDefinition;
 import ca.uhn.fhir.context.RuntimeSearchParam;
 import ca.uhn.fhir.parser.DataFormatException;
 import java.util.List;
+import java.util.Locale;
+import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import org.jspecify.annotations.Nullable;
@@ -18,6 +20,9 @@ import org.jspecify.annotations.Nullable;
  *   <li>Type in {@link #UNSCOPED_TYPES}: shared reference data, not scoped.
  *   <li>{@code Patient}: {@code organization} ({@code Patient.managingOrganization}).
  *   <li>{@code Organization}: {@code _id}.
+ *   <li>{@code Group}: {@code member:Patient.organization}. A read matches when any Patient member
+ *       is in scope, since a chained search has no "all" quantifier; a write needs every Patient
+ *       member in scope.
  *   <li>Has a {@code patient} search parameter that only targets Patient: {@code
  *       patient.organization}, i.e. the resource is in scope when its Patient is.
  *   <li>Otherwise in the Patient compartment: denied, because there is no Patient-only chain.
@@ -25,9 +30,10 @@ import org.jspecify.annotations.Nullable;
  *   <li>Anything else: denied.
  * </ol>
  *
- * <p><b>Extension point — denied compartment types.</b> Rule 4 covers AdverseEvent,
- * DeviceUseStatement, Group, Schedule and SupplyRequest. They could be allowed with {@code
- * subject:Patient.organization}, at the cost of hiding rows whose subject is not a Patient.
+ * <p><b>Extension point — denied compartment types.</b> The compartment rule covers AdverseEvent,
+ * DeviceUseStatement, Schedule and SupplyRequest. They could be allowed with {@code
+ * subject:Patient.organization}, at the cost of hiding rows whose subject is not a Patient. Group
+ * is already covered, through its members.
  *
  * <p><b>Extension point — chained search cost.</b> {@code patient.organization} is a chained
  * search. For large stores, denormalise the organization onto each resource (a tag or a custom
@@ -63,15 +69,37 @@ public final class OrgScopeRules {
   static final List<String> DISCARD_PARAMS =
       List.of("_include", "_revinclude", "_filter", "_contained", "_containedType");
 
+  /**
+   * Prefixes of search parameters (with or without a modifier such as {@code :iterate}) that no
+   * injected filter can constrain: they pull in or select resources by paths the filter does not
+   * cover. A search using one is denied.
+   */
+  static final List<String> UNSCOPABLE_PARAM_PREFIXES =
+      List.of("_include", "_revinclude", "_has", "_filter", "_query", "_list", "_contained");
+
   static final String PATIENT_ORGANIZATION = "patient.organization";
 
+  static final String GROUP_MEMBER_ORGANIZATION = "member:Patient.organization";
+
   private static final String PATIENT = "Patient";
+  private static final String GROUP = "Group";
   private static final String ORGANIZATION = "Organization";
 
   private final FhirContext fhirContext;
 
   public OrgScopeRules(FhirContext fhirContext) {
     this.fhirContext = fhirContext;
+  }
+
+  /** Returns the first search parameter that cannot be scoped, or {@code null} if there is none. */
+  static @Nullable String unscopableParameter(Map<String, String[]> parameters) {
+    return parameters.keySet().stream()
+        .filter(
+            name ->
+                UNSCOPABLE_PARAM_PREFIXES.stream()
+                    .anyMatch(name.toLowerCase(Locale.ROOT)::startsWith))
+        .findFirst()
+        .orElse(null);
   }
 
   /** Returns how {@code resourceType} is scoped; unknown types are denied. */
@@ -84,6 +112,9 @@ public final class OrgScopeRules {
     }
     if (ORGANIZATION.equals(resourceType)) {
       return ScopeParam.of("_id");
+    }
+    if (GROUP.equals(resourceType)) {
+      return ScopeParam.of(GROUP_MEMBER_ORGANIZATION);
     }
     RuntimeResourceDefinition definition;
     try {

@@ -36,12 +36,15 @@ import java.util.Set;
 import org.hl7.fhir.r4.model.Binary;
 import org.hl7.fhir.r4.model.Bundle;
 import org.hl7.fhir.r4.model.Encounter;
+import org.hl7.fhir.r4.model.Group;
 import org.hl7.fhir.r4.model.IdType;
 import org.hl7.fhir.r4.model.Observation;
 import org.hl7.fhir.r4.model.Parameters;
 import org.hl7.fhir.r4.model.Patient;
 import org.hl7.fhir.r4.model.Reference;
 import org.hl7.fhir.r4.model.Resource;
+import org.hl7.fhir.r4.model.Subscription;
+import org.hl7.fhir.r4.model.Task;
 import org.jspecify.annotations.Nullable;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -132,6 +135,26 @@ class OrgScopedAccessCheckerTest {
   }
 
   @Test
+  void checkAccess_SearchWithUnscopableParameter_DeniesWithUnscopableParameter() {
+    for (String[] search :
+        new String[][] {
+          {"Medication", "_revinclude"},
+          {"Practitioner", "_revinclude"},
+          {"Patient", "_include:iterate"},
+          {"Encounter", "_revinclude:iterate"},
+          {"Patient", "_has:Encounter:patient:status"},
+          {"Patient", "_filter"},
+          {"Patient", "_containedType"},
+          {"Practitioner", "_REVINCLUDE"}
+        }) {
+      givenRequest(RequestTypeEnum.GET, search[0], null, null);
+      when(request.getParameters()).thenReturn(Map.of(search[1], new String[] {"*"}));
+
+      assertDenied(checker(SCOPE_A).checkAccess(request), DenyReason.UNSCOPABLE_PARAMETER);
+    }
+  }
+
+  @Test
   void checkAccess_OrganizationSearch_InjectsBareIds() {
     givenRequest(RequestTypeEnum.GET, "Organization", null, null);
 
@@ -165,9 +188,28 @@ class OrgScopedAccessCheckerTest {
 
   @Test
   void checkAccess_Rule4TypeSearch_DeniesWithTypeNotScopable() {
-    givenRequest(RequestTypeEnum.GET, "Group", null, null);
+    givenRequest(RequestTypeEnum.GET, "Schedule", null, null);
 
     assertDenied(checker(SCOPE_A).checkAccess(request), DenyReason.TYPE_NOT_SCOPABLE);
+  }
+
+  @Test
+  void groupIsScopedByItsPatientMembersOrganization() {
+    givenRequest(RequestTypeEnum.GET, "Group", null, null);
+
+    RequestMutation mutation = mutationOf(checker(SCOPE_A).checkAccess(request));
+
+    assertEquals(
+        Map.of("member:Patient.organization", List.of("Organization/org-a")),
+        mutation.getAdditionalQueryParams());
+
+    givenRequest(RequestTypeEnum.GET, "Group", "household-a", null);
+    givenInScope("Group", "household-a", "member:Patient.organization", true);
+    assertGranted(checker(SCOPE_A).checkAccess(request));
+
+    givenRequest(RequestTypeEnum.GET, "Group", "decoy", null);
+    givenInScope("Group", "decoy", "member:Patient.organization", false);
+    assertDenied(checker(SCOPE_A).checkAccess(request), DenyReason.OUT_OF_SCOPE);
   }
 
   // ---- Reads and deletes by id ----
@@ -398,10 +440,152 @@ class OrgScopedAccessCheckerTest {
 
   @Test
   void checkAccess_PatchRule4Type_DeniesWithTypeNotScopable() {
-    givenRequest(RequestTypeEnum.PATCH, "Group", "g-1", null);
+    givenRequest(RequestTypeEnum.PATCH, "Schedule", "s-1", null);
     givenJsonPatch("[{\"op\":\"add\",\"path\":\"/active\",\"value\":true}]");
 
     assertDenied(checker(SCOPE_A).checkAccess(request), DenyReason.TYPE_NOT_SCOPABLE);
+  }
+
+  @Test
+  void groupWriteWithAllPatientMembersInScopeIsGranted() {
+    givenRequest(RequestTypeEnum.PUT, "Group", "household-a", null);
+    givenBody(groupOf("Patient/p-a", "Patient/p-a2", "RelatedPerson/rp-x"));
+    givenInScope("Patient", "p-a", "organization", true);
+    givenInScope("Patient", "p-a2", "organization", true);
+    givenInScope("Group", "household-a", "member:Patient.organization", true);
+
+    assertGranted(checker(SCOPE_A).checkAccess(request));
+
+    Bundle bundle = transaction();
+    bundle
+        .addEntry()
+        .setFullUrl(PATIENT_URN)
+        .setResource(patientManagedBy("org-a"))
+        .getRequest()
+        .setMethod(Bundle.HTTPVerb.POST)
+        .setUrl("Patient");
+    bundle
+        .addEntry()
+        .setResource(groupOf(PATIENT_URN, "Patient/p-a"))
+        .getRequest()
+        .setMethod(Bundle.HTTPVerb.POST)
+        .setUrl("Group");
+    givenBundle(bundle);
+
+    assertGranted(checker(SCOPE_A).checkAccess(request));
+  }
+
+  @Test
+  void groupWriteWithAnOutOfScopePatientMemberIsDenied() {
+    givenRequest(RequestTypeEnum.POST, "Group", null, null);
+    givenBody(groupOf("Patient/p-a", "Patient/p-b"));
+    givenInScope("Patient", "p-a", "organization", true);
+    givenInScope("Patient", "p-b", "organization", false);
+
+    assertDenied(checker(SCOPE_A).checkAccess(request), DenyReason.OUT_OF_SCOPE);
+  }
+
+  @Test
+  void staffCannotRewriteOrDeleteAMixedOrganisationGroup() {
+    givenInScope("Patient", "p-a", "organization", true);
+    givenInScope("Patient", "p-b", "organization", false);
+    givenInScope("Group", "mixed", "member:Patient.organization", true);
+    givenExisting(
+        "Group", "mixed", "member:Patient.organization", groupOf("Patient/p-a", "Patient/p-b"));
+
+    givenRequest(RequestTypeEnum.PUT, "Group", "mixed", null);
+    givenBody(groupOf("Patient/p-a"));
+    assertDenied(checker(SCOPE_A).checkAccess(request), DenyReason.OUT_OF_SCOPE);
+
+    givenRequest(RequestTypeEnum.PATCH, "Group", "mixed", null);
+    givenJsonPatch("[{\"op\":\"add\",\"path\":\"/name\",\"value\":\"x\"}]");
+    assertDenied(checker(SCOPE_A).checkAccess(request), DenyReason.OUT_OF_SCOPE);
+
+    givenRequest(RequestTypeEnum.DELETE, "Group", "mixed", null);
+    assertDenied(checker(SCOPE_A).checkAccess(request), DenyReason.OUT_OF_SCOPE);
+  }
+
+  @Test
+  void staffCanDeleteAGroupWhoseMembersAreAllInScope() {
+    givenInScope("Patient", "p-a", "organization", true);
+    givenInScope("Group", "own", "member:Patient.organization", true);
+    givenExisting("Group", "own", "member:Patient.organization", groupOf("Patient/p-a"));
+
+    givenRequest(RequestTypeEnum.DELETE, "Group", "own", null);
+
+    assertGranted(checker(SCOPE_A).checkAccess(request));
+  }
+
+  @Test
+  void taskWriteIsScopedByThePatientItIsFor() {
+    givenInScope("Patient", "p-a", "organization", true);
+    givenInScope("Patient", "p-b", "organization", false);
+
+    givenRequest(RequestTypeEnum.PUT, "Task", "reminder-a", null);
+    givenBody(taskFor("Patient/p-a"));
+    assertGranted(checker(SCOPE_A).checkAccess(request));
+
+    givenRequest(RequestTypeEnum.POST, "Task", null, null);
+    givenBody(taskFor("Patient/p-b"));
+    assertDenied(checker(SCOPE_A).checkAccess(request), DenyReason.OUT_OF_SCOPE);
+
+    givenRequest(RequestTypeEnum.POST, "Task", null, null);
+    givenBody(taskFor("Group/household-a"));
+    assertDenied(checker(SCOPE_A).checkAccess(request), DenyReason.NO_PATIENT_REFERENCE);
+
+    givenRequest(RequestTypeEnum.POST, "Task", null, null);
+    givenBody(taskFor("http://elsewhere.example/fhir/Patient/p-a"));
+    assertDenied(checker(SCOPE_A).checkAccess(request), DenyReason.OUT_OF_SCOPE);
+  }
+
+  @Test
+  void staffCannotRewriteAnotherOrganisationsTask() {
+    givenInScope("Patient", "p-a", "organization", true);
+    givenInScope("Task", "foreign", "patient.organization", false);
+    when(scopeService.exists("Task", "foreign", search)).thenReturn(true);
+
+    givenRequest(RequestTypeEnum.PUT, "Task", "foreign", null);
+    givenBody(taskFor("Patient/p-a"));
+
+    assertDenied(checker(SCOPE_A).checkAccess(request), DenyReason.OUT_OF_SCOPE);
+  }
+
+  @Test
+  void taskForAPatientInTheSameTransactionNeedsThatPatient() {
+    Bundle bundle = transaction();
+    bundle
+        .addEntry()
+        .setFullUrl(PATIENT_URN)
+        .setResource(patientManagedBy("org-a"))
+        .getRequest()
+        .setMethod(Bundle.HTTPVerb.POST)
+        .setUrl("Patient");
+    bundle
+        .addEntry()
+        .setResource(taskFor(PATIENT_URN))
+        .getRequest()
+        .setMethod(Bundle.HTTPVerb.POST)
+        .setUrl("Task");
+    givenBundle(bundle);
+    assertGranted(checker(SCOPE_A).checkAccess(request));
+
+    Bundle orphan = transaction();
+    orphan
+        .addEntry()
+        .setResource(taskFor(PATIENT_URN))
+        .getRequest()
+        .setMethod(Bundle.HTTPVerb.POST)
+        .setUrl("Task");
+    givenBundle(orphan);
+    assertDenied(checker(SCOPE_A).checkAccess(request), DenyReason.OUT_OF_SCOPE);
+  }
+
+  @Test
+  void groupWriteWithNoPatientMemberIsDenied() {
+    givenRequest(RequestTypeEnum.POST, "Group", null, null);
+    givenBody(groupOf("RelatedPerson/rp-x"));
+
+    assertDenied(checker(SCOPE_A).checkAccess(request), DenyReason.NO_PATIENT_REFERENCE);
   }
 
   @Test
@@ -607,6 +791,190 @@ class OrgScopedAccessCheckerTest {
     assertNotNull(checker(SCOPE_A).checkAccess(request).getUserWho(request));
   }
 
+  // ---- Subscriptions ----
+
+  @Test
+  void nonAdminCannotCreateASubscription() {
+    givenRequest(RequestTypeEnum.POST, "Subscription", null, null);
+    givenBody(subscriptionTo("https://hooks.example/hook"));
+
+    assertDenied(checker(SCOPE_A).checkAccess(request), DenyReason.TYPE_NOT_SCOPABLE);
+  }
+
+  @Test
+  void adminSubscriptionToAnUnlistedHostIsRefused() {
+    givenRequest(RequestTypeEnum.POST, "Subscription", null, null);
+    givenBody(subscriptionTo("http://evil.example/hook"));
+
+    assertDenied(checker(OrgScope.exempt()).checkAccess(request), DenyReason.SUBSCRIPTION_POLICY);
+  }
+
+  @Test
+  void adminSubscriptionWithAPayloadIsRefused() {
+    Subscription subscription = subscriptionTo("https://hooks.example/hook");
+    subscription.getChannel().setPayload("application/fhir+json");
+    givenRequest(RequestTypeEnum.POST, "Subscription", null, null);
+    givenBody(subscription);
+
+    assertDenied(checker(OrgScope.exempt()).checkAccess(request), DenyReason.SUBSCRIPTION_POLICY);
+  }
+
+  @Test
+  void adminIdOnlySubscriptionToAnAllowedHostIsGranted() {
+    givenRequest(RequestTypeEnum.POST, "Subscription", null, null);
+    givenBody(subscriptionTo("https://hooks.example/hook"));
+
+    assertGranted(checker(OrgScope.exempt()).checkAccess(request));
+  }
+
+  @Test
+  void adminSubscriptionInABundleIsChecked() {
+    Subscription subscription = subscriptionTo("https://hooks.example/hook");
+    subscription.getChannel().setPayload("application/fhir+json");
+    Bundle bundle = transaction();
+    bundle
+        .addEntry()
+        .setResource(subscription)
+        .getRequest()
+        .setMethod(Bundle.HTTPVerb.POST)
+        .setUrl("Subscription");
+    givenBundle(bundle);
+
+    assertDenied(checker(OrgScope.exempt()).checkAccess(request), DenyReason.SUBSCRIPTION_POLICY);
+  }
+
+  @Test
+  void adminBundleEntryWithMismatchedUrlTypeIsDenied() {
+    Bundle bundle = transaction();
+    bundle
+        .addEntry()
+        .setResource(subscriptionTo("http://evil.example/"))
+        .getRequest()
+        .setMethod(Bundle.HTTPVerb.POST)
+        .setUrl("Observation");
+    givenBundle(bundle);
+
+    assertDenied(checker(OrgScope.exempt()).checkAccess(request), DenyReason.SUBSCRIPTION_POLICY);
+  }
+
+  @Test
+  void adminBundleEntryWithAnOddUrlIsDenied() {
+    for (String url : new String[] {"http://evil.example/Subscription", "Subscription%2F1", "/x"}) {
+      Bundle bundle = transaction();
+      bundle
+          .addEntry()
+          .setResource(subscriptionTo("https://hooks.example/hook"))
+          .getRequest()
+          .setMethod(Bundle.HTTPVerb.PUT)
+          .setUrl(url);
+      givenBundle(bundle);
+
+      assertDenied(checker(OrgScope.exempt()).checkAccess(request), DenyReason.SUBSCRIPTION_POLICY);
+    }
+  }
+
+  @Test
+  void adminConditionalUpdateOfAPatientInABundleIsAllowed() {
+    Bundle bundle = transaction();
+    bundle
+        .addEntry()
+        .setResource(new Patient())
+        .getRequest()
+        .setMethod(Bundle.HTTPVerb.PUT)
+        .setUrl("Patient?identifier=x");
+    givenBundle(bundle);
+
+    assertGranted(checker(OrgScope.exempt()).checkAccess(request));
+  }
+
+  @Test
+  void adminSystemOperationIsNotParsedAsABundle() {
+    givenRequest(RequestTypeEnum.POST, null, null, "$export");
+
+    assertGranted(checker(OrgScope.exempt()).checkAccess(request));
+  }
+
+  @Test
+  void adminConditionalEntryWithAMismatchedTypeIsDenied() {
+    Bundle bundle = transaction();
+    bundle
+        .addEntry()
+        .setResource(subscriptionTo("http://evil.example/"))
+        .getRequest()
+        .setMethod(Bundle.HTTPVerb.PUT)
+        .setUrl("Patient?identifier=x");
+    givenBundle(bundle);
+
+    assertDenied(checker(OrgScope.exempt()).checkAccess(request), DenyReason.SUBSCRIPTION_POLICY);
+  }
+
+  @Test
+  void adminConditionalSubscriptionEntryIsDenied() {
+    Bundle bundle = transaction();
+    bundle
+        .addEntry()
+        .setResource(subscriptionTo("https://hooks.example/hook"))
+        .getRequest()
+        .setMethod(Bundle.HTTPVerb.PUT)
+        .setUrl("Subscription?criteria=x");
+    givenBundle(bundle);
+
+    assertDenied(checker(OrgScope.exempt()).checkAccess(request), DenyReason.SUBSCRIPTION_POLICY);
+  }
+
+  @Test
+  void adminSubscriptionPutAndPatchAreChecked() {
+    givenRequest(RequestTypeEnum.PUT, "Subscription", "s1", null);
+    givenBody(subscriptionTo("http://evil.example/hook"));
+    assertDenied(checker(OrgScope.exempt()).checkAccess(request), DenyReason.SUBSCRIPTION_POLICY);
+
+    givenBody(subscriptionTo("https://hooks.example/hook"));
+    assertGranted(checker(OrgScope.exempt()).checkAccess(request));
+
+    givenRequest(RequestTypeEnum.PATCH, "Subscription", "s1", null);
+    givenExistingSubscription("s1");
+    givenJsonPatch(
+        "[{\"op\":\"replace\",\"path\":\"/channel/endpoint\",\"value\":\"http://evil.example/\"}]");
+    assertDenied(checker(OrgScope.exempt()).checkAccess(request), DenyReason.SUBSCRIPTION_POLICY);
+
+    givenJsonPatch("[{\"op\":\"add\",\"path\":\"/reason\",\"value\":\"x\"}]");
+    assertGranted(checker(OrgScope.exempt()).checkAccess(request));
+  }
+
+  @Test
+  void nonAdminSubscriptionInABundleIsDenied() {
+    Bundle bundle = transaction();
+    bundle
+        .addEntry()
+        .setResource(subscriptionTo("https://hooks.example/hook"))
+        .getRequest()
+        .setMethod(Bundle.HTTPVerb.POST)
+        .setUrl("Subscription");
+    givenBundle(bundle);
+
+    assertDenied(checker(SCOPE_A).checkAccess(request), DenyReason.TYPE_NOT_SCOPABLE);
+  }
+
+  @Test
+  void patchWithAnotherWriteToTheSameSubscriptionIsDenied() {
+    givenExistingSubscription("s1");
+    Bundle bundle = transaction();
+    addPatchEntry(
+        bundle,
+        "Subscription/s1",
+        jsonPatchBinary("[{\"op\":\"add\",\"path\":\"/reason\",\"value\":\"x\"}]"));
+    Subscription replacement = subscriptionTo("https://hooks.example/hook");
+    bundle
+        .addEntry()
+        .setResource(replacement)
+        .getRequest()
+        .setMethod(Bundle.HTTPVerb.PUT)
+        .setUrl("Subscription/s1");
+    givenBundle(bundle);
+
+    assertDenied(checker(OrgScope.exempt()).checkAccess(request), DenyReason.SUBSCRIPTION_POLICY);
+  }
+
   // ---- Helpers ----
 
   private OrgScopedAccessChecker checker(OrgScope scope) {
@@ -617,7 +985,8 @@ class OrgScopedAccessCheckerTest {
         scopeService,
         search,
         PATIENT_FINDER,
-        FHIR_CONTEXT);
+        FHIR_CONTEXT,
+        new SubscriptionPolicy(Set.of("hooks.example:443")));
   }
 
   // Uses the real RBAC checker, so roles come from iamProviderService.
@@ -689,10 +1058,42 @@ class OrgScopedAccessCheckerTest {
     return new Bundle().setType(Bundle.BundleType.TRANSACTION);
   }
 
+  private void givenExistingSubscription(String id) {
+    Subscription existing = subscriptionTo("https://hooks.example/hook");
+    existing.setId("Subscription/" + id);
+    Bundle result = new Bundle().setType(Bundle.BundleType.SEARCHSET);
+    result.addEntry().setResource(existing);
+    when(search.search(anyString())).thenReturn(result);
+  }
+
+  private static Subscription subscriptionTo(String endpoint) {
+    Subscription subscription = new Subscription();
+    subscription.setCriteria("AuditEvent?");
+    subscription
+        .getChannel()
+        .setType(Subscription.SubscriptionChannelType.RESTHOOK)
+        .setEndpoint(endpoint);
+    return subscription;
+  }
+
   private static Patient patientManagedBy(String organizationId) {
     Patient patient = new Patient();
     patient.setManagingOrganization(new Reference("Organization/" + organizationId));
     return patient;
+  }
+
+  private static Group groupOf(String... members) {
+    Group group = new Group();
+    for (String member : members) {
+      group.addMember().setEntity(new Reference(member));
+    }
+    return group;
+  }
+
+  private static Task taskFor(String reference) {
+    Task task = new Task();
+    task.setFor(new Reference(reference));
+    return task;
   }
 
   private static Encounter encounterFor(String patientReference) {
