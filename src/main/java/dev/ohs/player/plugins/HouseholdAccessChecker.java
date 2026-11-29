@@ -20,6 +20,7 @@ import org.hl7.fhir.instance.model.api.IIdType;
 import org.hl7.fhir.r4.model.Group;
 import org.hl7.fhir.r4.model.Patient;
 import org.hl7.fhir.r4.model.Reference;
+import org.hl7.fhir.r4.model.RelatedPerson;
 import org.hl7.fhir.r4.model.Resource;
 import org.jspecify.annotations.Nullable;
 import org.slf4j.Logger;
@@ -31,8 +32,10 @@ import org.slf4j.LoggerFactory;
  * {@code fhirUser} claim names a {@code Patient}.
  *
  * <p>The household is found from the caller's Patient: the RelatedPersons in {@code
- * Patient.link.other}, the Groups whose {@code managingEntity} is one of them, and the Patients
- * that are members of those Groups. The caller may read:
+ * Patient.link.other}, the Groups whose {@code managingEntity} is one of them or that have one of
+ * their {@code patient}s as a member, and the Patients that are members of those Groups. So both
+ * parents read their child's household, whichever one the registration named its manager; sharing
+ * it stays with the manager, as no write passes here. The caller may read:
  *
  * <ul>
  *   <li>those Groups, and the Patients that are members, plus their own Patient;
@@ -51,7 +54,6 @@ public class HouseholdAccessChecker implements AccessChecker {
   private static final String PATIENT = "Patient";
   private static final String GROUP = "Group";
   private static final String RELATED_PERSON = "RelatedPerson";
-  private static final String MANAGING_ENTITY = "managing-entity";
 
   private final AccessChecker roleChecker;
   private final String patientId;
@@ -112,8 +114,7 @@ public class HouseholdAccessChecker implements AccessChecker {
         return deny(description, "no household");
       }
       return id == null
-          ? narrow(
-              description, MANAGING_ENTITY, references(RELATED_PERSON, household.relatedPersons))
+          ? narrow(description, "_id", String.join(",", household.groups))
           : decide(description, household.groups.contains(id));
     }
     if (PATIENT.equals(type)) {
@@ -146,8 +147,19 @@ public class HouseholdAccessChecker implements AccessChecker {
     if (household.relatedPersons.isEmpty()) {
       return household;
     }
-    String managers = references(RELATED_PERSON, household.relatedPersons);
-    for (Resource group : search.searchAll("Group?managing-entity=" + encode(managers))) {
+    String parents = references(RELATED_PERSON, household.relatedPersons);
+    Set<String> children = new TreeSet<>();
+    for (Resource related :
+        search.searchAll(
+            "RelatedPerson?_id=" + encode(String.join(",", household.relatedPersons)))) {
+      idOf(((RelatedPerson) related).getPatient(), PATIENT, children);
+    }
+    List<Resource> groups =
+        new ArrayList<>(search.searchAll("Group?managing-entity=" + encode(parents)));
+    if (!children.isEmpty()) {
+      groups.addAll(search.searchAll("Group?member=" + encode(references(PATIENT, children))));
+    }
+    for (Resource group : groups) {
       household.groups.add(group.getIdElement().getIdPart());
       for (Group.GroupMemberComponent member : ((Group) group).getMember()) {
         idOf(member.getEntity(), PATIENT, household.members);

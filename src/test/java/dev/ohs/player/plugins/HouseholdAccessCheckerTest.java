@@ -34,6 +34,7 @@ import org.hl7.fhir.r4.model.IdType;
 import org.hl7.fhir.r4.model.Immunization;
 import org.hl7.fhir.r4.model.Patient;
 import org.hl7.fhir.r4.model.Reference;
+import org.hl7.fhir.r4.model.RelatedPerson;
 import org.hl7.fhir.r4.model.Resource;
 import org.jspecify.annotations.Nullable;
 import org.junit.jupiter.api.BeforeEach;
@@ -76,6 +77,13 @@ class HouseholdAccessCheckerTest {
     father.setId("father");
     father.addLink().setOther(new Reference("RelatedPerson/rp-father"));
     store.add(father);
+    Patient mother = new Patient();
+    mother.setId("mother");
+    mother.addLink().setOther(new Reference("RelatedPerson/rp-mother"));
+    store.add(mother);
+    RelatedPerson motherOfBaby = new RelatedPerson(new Reference("Patient/baby"));
+    motherOfBaby.setId("rp-mother");
+    store.add(motherOfBaby);
     store.add(group("home", "RelatedPerson/rp-father", "father", "mother", "baby"));
     store.add(group("decoy", "RelatedPerson/rp-other", "other-parent", "other-baby"));
     store.add(immunization("imm-baby", "baby"));
@@ -92,10 +100,26 @@ class HouseholdAccessCheckerTest {
 
     givenRequest(RequestTypeEnum.GET, "Group", null);
     RequestMutation mutation = mutationOf(checker().checkAccess(request));
+    assertEquals(Map.of("_id", List.of("home")), mutation.getAdditionalQueryParams());
+    assertTrue(mutation.getDiscardQueryParams().contains("_id"));
+  }
+
+  @Test
+  void theParentWhoDoesNotManageTheHouseholdReadsItThroughTheirChild() {
+    givenRequest(RequestTypeEnum.GET, "Group", "home");
+    assertGranted(checker("mother").checkAccess(request));
+    givenRequest(RequestTypeEnum.GET, "Group", "decoy");
+    assertDenied(checker("mother").checkAccess(request));
+
+    givenRequest(RequestTypeEnum.GET, "Group", null);
     assertEquals(
-        Map.of("managing-entity", List.of("RelatedPerson/rp-father")),
-        mutation.getAdditionalQueryParams());
-    assertTrue(mutation.getDiscardQueryParams().contains("managing-entity"));
+        Map.of("_id", List.of("home")),
+        mutationOf(checker("mother").checkAccess(request)).getAdditionalQueryParams());
+
+    givenRequest(RequestTypeEnum.GET, "Immunization", "imm-baby");
+    assertGranted(checker("mother").checkAccess(request));
+    givenRequest(RequestTypeEnum.GET, "Immunization", "imm-other-baby");
+    assertDenied(checker("mother").checkAccess(request));
   }
 
   @Test
@@ -195,7 +219,11 @@ class HouseholdAccessCheckerTest {
   }
 
   private HouseholdAccessChecker checker() {
-    return new HouseholdAccessChecker(roleChecker, "father", search, FHIR_CONTEXT);
+    return checker("father");
+  }
+
+  private HouseholdAccessChecker checker(String patientId) {
+    return new HouseholdAccessChecker(roleChecker, patientId, search, FHIR_CONTEXT);
   }
 
   private AccessChecker factoryChecker(Map<String, Object> extraClaims) {
@@ -224,6 +252,13 @@ class HouseholdAccessCheckerTest {
             matching &=
                 resource instanceof Group
                     && values.contains(((Group) resource).getManagingEntity().getReference());
+            break;
+          case "member":
+            matching &=
+                resource instanceof Group
+                    && ((Group) resource)
+                        .getMember().stream()
+                            .anyMatch(member -> values.contains(member.getEntity().getReference()));
             break;
           case "patient":
             matching &=
