@@ -160,10 +160,8 @@ public class UserManagementServlet extends HttpServlet {
       iamProviderService.updateUser(iamUserId, user);
     } catch (Exception e) {
       logger.error("Failed to update user in IAM provider: id={}", iamUserId, e);
-      ServletResponseUtil.writeJsonError(
-          response,
-          ServletResponseUtil.iamErrorStatus(e),
-          "Failed to update user in IAM provider: " + e.getMessage());
+      writeIamUserError(
+          response, e, practitionerId, "Failed to update user in IAM provider: " + e.getMessage());
       return;
     }
 
@@ -389,14 +387,34 @@ public class UserManagementServlet extends HttpServlet {
           iamUserId, passwordUpdate.getPassword(), passwordUpdate.isTemporary());
     } catch (Exception e) {
       logger.error("Failed to reset password for IAM user: id={}", iamUserId, e);
-      ServletResponseUtil.writeJsonError(
+      writeIamUserError(
           response,
-          ServletResponseUtil.iamErrorStatus(e),
+          e,
+          practitionerId,
           "Failed to reset password in IAM provider: " + e.getMessage());
       return;
     }
 
     response.setStatus(HttpServletResponse.SC_NO_CONTENT);
+  }
+
+  /**
+   * Reports a failed IAM call made for an existing Practitioner's user. A 404 from the IAM provider
+   * means the linked IAM user is gone; it is returned as 422 so clients do not read it as
+   * "Practitioner not found". Any other failure keeps its status and the given message.
+   */
+  private void writeIamUserError(
+      HttpServletResponse response, Exception e, String practitionerId, String message)
+      throws IOException {
+    int status = ServletResponseUtil.iamErrorStatus(e);
+    if (status == HttpServletResponse.SC_NOT_FOUND) {
+      ServletResponseUtil.writeJsonError(
+          response,
+          SC_UNPROCESSABLE_ENTITY,
+          "IAM user not found for Practitioner: " + practitionerId);
+      return;
+    }
+    ServletResponseUtil.writeJsonError(response, status, message);
   }
 
   private void assignUserGroups(String iamUserId, List<String> groupIds) {
