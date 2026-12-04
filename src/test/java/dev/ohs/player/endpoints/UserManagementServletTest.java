@@ -12,6 +12,7 @@ import dev.ohs.player.auth.AuthenticatedUser;
 import dev.ohs.player.auth.AuthorizationHandler;
 import dev.ohs.player.fhir.PractitionerService;
 import dev.ohs.player.iam.IamGroupRepresentation;
+import dev.ohs.player.iam.IamProviderException;
 import dev.ohs.player.iam.IamProviderService;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
@@ -552,6 +553,47 @@ class UserManagementServletTest {
     verify(response).setStatus(HttpServletResponse.SC_CREATED);
   }
 
+  @Test
+  void doPost_WithGroupIds_AddReturns404_RollsBackUser_Returns400GroupNotFound() throws Exception {
+    givenRequestBody(
+        "{\"username\":\"jdoe\",\"email\":\"jdoe@example.com\",\"groupIds\":[\"group-a\"]}");
+    when(iamProviderService.createUser(any())).thenReturn(IAM_USER_ID);
+    Practitioner created = new Practitioner();
+    created.setId(PRACTITIONER_ID);
+    when(practitionerService.createPractitioner(eq(IAM_USER_ID), any())).thenReturn(created);
+    doThrow(new IamProviderException(404, "group-a"))
+        .when(iamProviderService)
+        .addUserToGroup(IAM_USER_ID, "group-a");
+
+    servlet.doPost(request, response);
+
+    verify(response).setStatus(HttpServletResponse.SC_BAD_REQUEST);
+    assertTrue(stringWriter.toString().contains("Group not found: group-a"));
+    verify(practitionerService).deletePractitioner(PRACTITIONER_ID);
+    verify(iamProviderService).deleteUser(IAM_USER_ID);
+  }
+
+  @Test
+  void doPost_WithGroupIds_AddReturns403_RollsBackUser_PassesStatusThrough() throws Exception {
+    givenRequestBody(
+        "{\"username\":\"jdoe\",\"email\":\"jdoe@example.com\",\"groupIds\":[\"group-a\"]}");
+    when(iamProviderService.createUser(any())).thenReturn(IAM_USER_ID);
+    Practitioner created = new Practitioner();
+    created.setId(PRACTITIONER_ID);
+    when(practitionerService.createPractitioner(eq(IAM_USER_ID), any())).thenReturn(created);
+    doThrow(new IamProviderException(403, "Forbidden"))
+        .when(iamProviderService)
+        .addUserToGroup(IAM_USER_ID, "group-a");
+
+    servlet.doPost(request, response);
+
+    verify(response).setStatus(HttpServletResponse.SC_FORBIDDEN);
+    assertFalse(stringWriter.toString().contains("Group not found"));
+    assertTrue(stringWriter.toString().contains("Failed to update group membership"));
+    verify(practitionerService).deletePractitioner(PRACTITIONER_ID);
+    verify(iamProviderService).deleteUser(IAM_USER_ID);
+  }
+
   // -------------------------------------------------------------------------
   // syncUserGroups — exercised via doPut
   // -------------------------------------------------------------------------
@@ -699,6 +741,50 @@ class UserManagementServletTest {
     verify(iamProviderService).removeUserFromGroup(IAM_USER_ID, "group-b");
     verify(iamProviderService).removeUserFromGroup(IAM_USER_ID, "group-c");
     verify(response).setStatus(HttpServletResponse.SC_OK);
+  }
+
+  @Test
+  void doPut_WithGroupIds_AddReturns404_Returns400GroupNotFound() throws Exception {
+    givenPutWithGroups(
+        "{\"username\":\"jdoe\",\"email\":\"jdoe@example.com\",\"groupIds\":[\"group-a\"]}");
+    when(iamProviderService.getUserGroups(IAM_USER_ID)).thenReturn(List.of());
+    doThrow(new IamProviderException(404, "group-a"))
+        .when(iamProviderService)
+        .addUserToGroup(IAM_USER_ID, "group-a");
+
+    servlet.doPut(request, response);
+
+    verify(response).setStatus(HttpServletResponse.SC_BAD_REQUEST);
+    assertTrue(stringWriter.toString().contains("Group not found: group-a"));
+  }
+
+  @Test
+  void doPut_WithGroupIds_AddReturns409_PassesStatusThrough() throws Exception {
+    givenPutWithGroups(
+        "{\"username\":\"jdoe\",\"email\":\"jdoe@example.com\",\"groupIds\":[\"group-a\"]}");
+    when(iamProviderService.getUserGroups(IAM_USER_ID)).thenReturn(List.of());
+    doThrow(new IamProviderException(409, "Conflict"))
+        .when(iamProviderService)
+        .addUserToGroup(IAM_USER_ID, "group-a");
+
+    servlet.doPut(request, response);
+
+    verify(response).setStatus(HttpServletResponse.SC_CONFLICT);
+    assertFalse(stringWriter.toString().contains("Group not found"));
+  }
+
+  @Test
+  void doPut_WithGroupIds_RemoveReturns403_PassesStatusThrough() throws Exception {
+    givenPutWithGroups("{\"username\":\"jdoe\",\"email\":\"jdoe@example.com\",\"groupIds\":[]}");
+    when(iamProviderService.getUserGroups(IAM_USER_ID)).thenReturn(List.of(groupRep("group-b")));
+    doThrow(new IamProviderException(403, "Forbidden"))
+        .when(iamProviderService)
+        .removeUserFromGroup(IAM_USER_ID, "group-b");
+
+    servlet.doPut(request, response);
+
+    verify(response).setStatus(HttpServletResponse.SC_FORBIDDEN);
+    assertFalse(stringWriter.toString().contains("Group not found"));
   }
 
   // -------------------------------------------------------------------------

@@ -75,8 +75,7 @@ public class UserManagementServlet extends HttpServlet {
       } catch (Exception e) {
         logger.error("Group assignment failed; rolling back user: {}", iamUserId, e);
         rollbackNewUser(iamUserId, practitioner);
-        ServletResponseUtil.writeJsonError(
-            response, HttpServletResponse.SC_BAD_REQUEST, "Group not found: " + e.getMessage());
+        writeGroupChangeError(response, e);
         return;
       }
     }
@@ -184,8 +183,7 @@ public class UserManagementServlet extends HttpServlet {
         syncUserGroups(iamUserId, user.getGroupIds());
       } catch (Exception e) {
         logger.error("Group sync failed for user: {}", iamUserId, e);
-        ServletResponseUtil.writeJsonError(
-            response, HttpServletResponse.SC_BAD_REQUEST, "Group not found: " + e.getMessage());
+        writeGroupChangeError(response, e);
         return;
       }
     }
@@ -451,6 +449,21 @@ public class UserManagementServlet extends HttpServlet {
         }
       }
     }
+  }
+
+  /**
+   * Reports a group change rejected by the IAM provider. Only a 404 means the group does not exist;
+   * any other status (e.g. 403, 409) is passed through so the real cause is not hidden.
+   */
+  private void writeGroupChangeError(HttpServletResponse response, Exception e) throws IOException {
+    int status = ServletResponseUtil.iamErrorStatus(e);
+    if (status == HttpServletResponse.SC_NOT_FOUND) {
+      ServletResponseUtil.writeJsonError(
+          response, HttpServletResponse.SC_BAD_REQUEST, "Group not found: " + e.getMessage());
+      return;
+    }
+    ServletResponseUtil.writeJsonError(
+        response, status, "Failed to update group membership in IAM provider");
   }
 
   private void rollbackIamUser(String iamUserId) {
