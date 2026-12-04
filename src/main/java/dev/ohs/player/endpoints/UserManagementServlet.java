@@ -15,6 +15,7 @@ import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
 import java.io.IOException;
 import java.util.HashSet;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -400,7 +401,8 @@ public class UserManagementServlet extends HttpServlet {
   }
 
   private void assignUserGroups(String iamUserId, List<String> groupIds) {
-    for (String groupId : groupIds) {
+    // De-duplicate (keeping request order) so each group is sent to the IAM provider once.
+    for (String groupId : new LinkedHashSet<>(groupIds)) {
       try {
         iamProviderService.addUserToGroup(iamUserId, groupId);
       } catch (IamProviderException e) {
