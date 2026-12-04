@@ -123,7 +123,7 @@ An unknown value causes the application to fail at startup with a clear error me
 
 The `email` field is always synced to `Practitioner.telecom` with `system=email`, `use=work`.
 
-`groupIds` is optional. When present, group membership is set to exactly the listed IDs: missing memberships are added and extra ones removed. An empty array (`[]`) removes the user from all groups. Omitting the field leaves memberships unchanged. Group assignment failures are logged as warnings and do not fail the overall request.
+`groupIds` is optional. When present, group membership is set to exactly the listed IDs: missing memberships are added and extra ones removed. An empty array (`[]`) removes the user from all groups. Omitting the field leaves memberships unchanged. If Keycloak answers a group change with `404`, the request fails with `400 Group not found`; any other Keycloak `4xx` (for example `403` or `409`) is returned with its own status. On `POST` the newly created user is rolled back in both cases. Other group assignment failures are logged as warnings and do not fail the overall request.
 
 **Request body** (PUT `/api/users/{id}/password`):
 
