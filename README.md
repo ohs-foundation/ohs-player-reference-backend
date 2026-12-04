@@ -136,6 +136,8 @@ The `email` field is always synced to `Practitioner.telecom` with `system=email`
 
 `password` is required. `temporary` is optional and defaults to `false`. When `true`, Keycloak marks the credential as temporary and the user must change it on next login. Returns `204 No Content` on success.
 
+`PUT /api/users/{id}` and `PUT /api/users/{id}/password` return `422` when the Practitioner exists but has no Keycloak identifier, or when its Keycloak user no longer exists. `404` is returned only when the Practitioner itself is not found.
+
 ## Group Management API
 
 | Method | Endpoint | Description |

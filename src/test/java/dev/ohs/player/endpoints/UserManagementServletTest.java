@@ -12,6 +12,7 @@ import dev.ohs.player.auth.AuthenticatedUser;
 import dev.ohs.player.auth.AuthorizationHandler;
 import dev.ohs.player.fhir.PractitionerService;
 import dev.ohs.player.iam.IamGroupRepresentation;
+import dev.ohs.player.iam.IamProviderException;
 import dev.ohs.player.iam.IamProviderService;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
@@ -355,6 +356,45 @@ class UserManagementServletTest {
     servlet.doPut(request, response);
 
     verify(response).setStatus(HttpServletResponse.SC_BAD_GATEWAY);
+    verify(practitionerService, never()).updatePractitioner(any(), any(), any());
+  }
+
+  @Test
+  void doPut_IamUserNotFound_Returns422_NoPractitionerUpdate() throws Exception {
+    when(request.getPathInfo()).thenReturn("/" + PRACTITIONER_ID);
+    givenRequestBody(VALID_USER_JSON);
+    Practitioner existing = new Practitioner();
+    when(practitionerService.getPractitioner(PRACTITIONER_ID)).thenReturn(existing);
+    when(practitionerService.extractIamUserId(existing)).thenReturn(IAM_USER_ID);
+    doThrow(new IamProviderException(404, "User not found"))
+        .when(iamProviderService)
+        .updateUser(any(), any());
+
+    servlet.doPut(request, response);
+
+    verify(response).setStatus(422);
+    assertTrue(
+        stringWriter
+            .toString()
+            .contains("IAM user not found for Practitioner: " + PRACTITIONER_ID));
+    verify(practitionerService, never()).updatePractitioner(any(), any(), any());
+  }
+
+  @Test
+  void doPut_IamUpdateRejected_PassesIamStatusThrough() throws Exception {
+    when(request.getPathInfo()).thenReturn("/" + PRACTITIONER_ID);
+    givenRequestBody(VALID_USER_JSON);
+    Practitioner existing = new Practitioner();
+    when(practitionerService.getPractitioner(PRACTITIONER_ID)).thenReturn(existing);
+    when(practitionerService.extractIamUserId(existing)).thenReturn(IAM_USER_ID);
+    doThrow(new IamProviderException(409, "Username already exists"))
+        .when(iamProviderService)
+        .updateUser(any(), any());
+
+    servlet.doPut(request, response);
+
+    verify(response).setStatus(HttpServletResponse.SC_CONFLICT);
+    assertTrue(stringWriter.toString().contains("Failed to update user in IAM provider"));
     verify(practitionerService, never()).updatePractitioner(any(), any(), any());
   }
 
