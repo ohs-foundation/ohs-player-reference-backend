@@ -124,13 +124,25 @@ An unknown value causes the application to fail at startup with a clear error me
 
 The `email` field is always synced to `Practitioner.telecom` with `system=email`, `use=work`.
 
-`groupIds` is optional. When present, group membership is set to exactly the listed IDs: missing memberships are added and extra ones removed. An empty array (`[]`) removes the user from all groups. Omitting the field leaves memberships unchanged.
+`groupIds` is optional. When present, group membership is set to exactly the listed IDs: missing memberships are added and extra ones removed. An empty array (`[]`) removes the user from all groups. Omitting the field leaves memberships unchanged. A null or blank ID returns `400` before anything is changed.
 
 Group failures with `groupIds`:
 
-- On PUT, the gateway reads the user's current groups before it changes anything. If the read fails, nothing is changed. The request returns Keycloak's error status, or `502` when Keycloak cannot be reached.
+- On PUT, the gateway reads the user's current groups before it changes anything. If the read fails, nothing is changed. The request returns `422` if the Keycloak user was deleted, Keycloak's error status for other Keycloak errors, or `502` when Keycloak cannot be reached.
 - If Keycloak rejects a group change with a 4xx, for example an unknown group ID, the request returns `400` and stops. On POST, the gateway tries to delete the new user and Practitioner. If a delete fails, the gateway logs it at ERROR and still returns `400`. On PUT, the profile changes and any group changes made before the error are already saved.
-- If Keycloak fails while adding or removing a group (a 5xx or a network error), the gateway still tries every other group, then returns `502`. The `error` message lists the failed group IDs and says that the user was created (POST, with the new Practitioner ID) or the profile was saved (PUT). To finish the group changes, send `PUT /api/users/{practitioner-id}` with the same `groupIds`.
+- If Keycloak fails while adding or removing a group (a 5xx or a network error), the gateway still tries every other group, then returns `502`. The `error` message says that the user was created (POST) or the profile was saved (PUT). The body also has `practitionerId` and `failedGroupIds`. To finish the group changes, send `PUT /api/users/{practitionerId}` with the same `groupIds`.
+
+```json
+{
+  "error": "Profile updated, but group sync failed for groups: [group-uuid-2]",
+  "status": 502,
+  "timestamp": "2026-12-02T10:15:30Z",
+  "practitionerId": "practitioner-123",
+  "failedGroupIds": ["group-uuid-2"]
+}
+```
+
+If the Practitioner exists but its Keycloak user was deleted, `PUT /api/users/{id}`, `PUT /api/users/{id}/password` and `GET /api/users/{id}/groups` return `422` with `IAM user not found for Practitioner`. A `404` from these endpoints always means the Practitioner does not exist.
 
 **Request body** (PUT `/api/users/{id}/password`):
 
@@ -163,7 +175,7 @@ Returns `200` with the groups, or `[]` when the user is in no groups. Each group
 
 Returns `404` when the Practitioner does not exist, `422` when it has no `http://ohs.dev/identifiers/keycloak-user-id` identifier or its Keycloak user was deleted, and `502` when the FHIR server or Keycloak cannot be reached.
 
-Requires `users.view`. `realmRoles` and `clientRoles` are filled only when the caller also has `groups.view`, the permission `GET /api/groups/{id}` needs. Without it, both are empty.
+Requires `users.view`. `realmRoles` and `clientRoles` are filled only when the caller also has `groups.view`, the permission `GET /api/groups/{id}` needs. Without it, both are `null`. An empty list (`[]` or `{}`) means the group has no roles.
 
 ## Group Management API
 
