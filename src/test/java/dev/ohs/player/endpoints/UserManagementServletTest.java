@@ -128,6 +128,18 @@ class UserManagementServletTest {
   }
 
   @Test
+  void doPost_NullGroupId_Returns400_NoDownstreamCalls() throws Exception {
+    givenRequestBody(
+        "{\"username\":\"jdoe\",\"email\":\"jdoe@example.com\",\"groupIds\":[\"group-a\",null]}");
+
+    servlet.doPost(request, response);
+
+    verify(response).setStatus(HttpServletResponse.SC_BAD_REQUEST);
+    assertTrue(stringWriter.toString().contains("groupIds"));
+    verifyNoInteractions(iamProviderService, practitionerService);
+  }
+
+  @Test
   void doPost_IamProviderFails_Returns502_NoFhirCall() throws Exception {
     givenRequestBody(VALID_USER_JSON);
     when(iamProviderService.createUser(any()))
@@ -285,7 +297,7 @@ class UserManagementServletTest {
   }
 
   @Test
-  void doGetGroups_CallerWithoutGroupsView_Returns200WithEmptyRoles() throws Exception {
+  void doGetGroups_CallerWithoutGroupsView_Returns200WithNullRoles() throws Exception {
     when(request.getAttribute(AuthorizationHandler.AUTH_USER_ATTRIBUTE))
         .thenReturn(new AuthenticatedUser("id", "user", Set.of("users.view")));
     givenGroupsPathForIamUser();
@@ -302,8 +314,10 @@ class UserManagementServletTest {
     assertEquals("g1", body.get(0).get("id"));
     assertEquals("nurses", body.get(0).get("name"));
     assertEquals("/district/nurses", body.get(0).get("path"));
-    assertEquals(List.of(), body.get(0).get("realmRoles"));
-    assertEquals(Map.of(), body.get(0).get("clientRoles"));
+    assertTrue(body.get(0).containsKey("realmRoles"));
+    assertNull(body.get(0).get("realmRoles"));
+    assertTrue(body.get(0).containsKey("clientRoles"));
+    assertNull(body.get(0).get("clientRoles"));
   }
 
   @Test
@@ -364,18 +378,6 @@ class UserManagementServletTest {
     servlet.doGet(request, response);
 
     verify(response).setStatus(HttpServletResponse.SC_BAD_GATEWAY);
-  }
-
-  @Test
-  void doGetGroups_ViewRoleOnly_Returns200() throws Exception {
-    when(request.getAttribute(AuthorizationHandler.AUTH_USER_ATTRIBUTE))
-        .thenReturn(new AuthenticatedUser("id", "user", Set.of("users.view")));
-    givenGroupsPathForIamUser();
-    when(iamProviderService.getUserGroupsWithRoles(IAM_USER_ID)).thenReturn(List.of());
-
-    servlet.doGet(request, response);
-
-    verify(response).setStatus(HttpServletResponse.SC_OK);
   }
 
   @Test
@@ -453,6 +455,18 @@ class UserManagementServletTest {
   }
 
   @Test
+  void doPut_BlankGroupId_Returns400_NoDownstreamCalls() throws Exception {
+    when(request.getPathInfo()).thenReturn("/" + PRACTITIONER_ID);
+    givenRequestBody("{\"username\":\"jdoe\",\"email\":\"jdoe@example.com\",\"groupIds\":[\" \"]}");
+
+    servlet.doPut(request, response);
+
+    verify(response).setStatus(HttpServletResponse.SC_BAD_REQUEST);
+    assertTrue(stringWriter.toString().contains("groupIds"));
+    verifyNoInteractions(iamProviderService, practitionerService);
+  }
+
+  @Test
   void doPut_PractitionerNotFound_ProxiesFhirStatusCode() throws Exception {
     when(request.getPathInfo()).thenReturn("/" + PRACTITIONER_ID);
     givenRequestBody(VALID_USER_JSON);
@@ -505,6 +519,20 @@ class UserManagementServletTest {
 
     verify(response).setStatus(HttpServletResponse.SC_BAD_GATEWAY);
     verify(practitionerService, never()).updatePractitioner(any(), any(), any());
+  }
+
+  @Test
+  void doPut_IamUserMissing_Returns422_NoPractitionerUpdate() throws Exception {
+    givenPutRequest(VALID_USER_JSON);
+    doThrow(new IamProviderException(404, "User not found"))
+        .when(iamProviderService)
+        .updateUser(eq(IAM_USER_ID), any());
+
+    servlet.doPut(request, response);
+
+    verify(practitionerService, never()).updatePractitioner(any(), any(), any());
+    verify(response).setStatus(422);
+    assertTrue(stringWriter.toString().contains("IAM user not found for Practitioner"));
   }
 
   @Test
@@ -686,10 +714,13 @@ class UserManagementServletTest {
     verify(iamProviderService).addUserToGroup(IAM_USER_ID, "group-b");
     verify(iamProviderService, never()).deleteUser(any());
     verify(response).setStatus(HttpServletResponse.SC_BAD_GATEWAY);
-    String body = stringWriter.toString();
-    assertTrue(body.contains("User created (Practitioner " + PRACTITIONER_ID + ")"), body);
-    assertTrue(body.contains("group-a"), body);
-    assertFalse(body.contains("group-b"), body);
+    Map<String, Object> body = parseJsonObject(stringWriter.toString());
+    assertTrue(
+        ((String) body.get("error"))
+            .contains("User created (Practitioner " + PRACTITIONER_ID + ")"),
+        body.toString());
+    assertEquals(PRACTITIONER_ID, body.get("practitionerId"));
+    assertEquals(List.of("group-a"), body.get("failedGroupIds"));
   }
 
   @Test
@@ -750,7 +781,7 @@ class UserManagementServletTest {
   }
 
   @Test
-  void doPut_WithGroupIds_GetUserGroupsReturns404_Returns404_ChangesNothing() throws Exception {
+  void doPut_WithGroupIds_GetUserGroupsReturns404_Returns422_ChangesNothing() throws Exception {
     givenPutRequest(
         "{\"username\":\"jdoe\",\"email\":\"jdoe@example.com\",\"groupIds\":[\"group-a\"]}");
     when(iamProviderService.getUserGroups(IAM_USER_ID))
@@ -760,7 +791,8 @@ class UserManagementServletTest {
 
     verify(iamProviderService, never()).updateUser(any(), any());
     verify(practitionerService, never()).updatePractitioner(any(), any(), any());
-    verify(response).setStatus(HttpServletResponse.SC_NOT_FOUND);
+    verify(response).setStatus(422);
+    assertTrue(stringWriter.toString().contains("IAM user not found for Practitioner"));
   }
 
   @Test
@@ -879,9 +911,10 @@ class UserManagementServletTest {
     verify(iamProviderService).removeUserFromGroup(IAM_USER_ID, "group-x");
     verify(iamProviderService).removeUserFromGroup(IAM_USER_ID, "group-y");
     verify(response).setStatus(HttpServletResponse.SC_BAD_GATEWAY);
-    String body = stringWriter.toString();
-    assertTrue(body.contains("Profile updated"), body);
-    assertTrue(body.contains("[group-a, group-x]"), body);
+    Map<String, Object> body = parseJsonObject(stringWriter.toString());
+    assertTrue(((String) body.get("error")).contains("Profile updated"), body.toString());
+    assertEquals(PRACTITIONER_ID, body.get("practitionerId"));
+    assertEquals(List.of("group-a", "group-x"), body.get("failedGroupIds"));
   }
 
   @Test
@@ -941,6 +974,11 @@ class UserManagementServletTest {
     Practitioner existing = new Practitioner();
     when(practitionerService.getPractitioner(PRACTITIONER_ID)).thenReturn(existing);
     when(practitionerService.extractIamUserId(existing)).thenReturn(IAM_USER_ID);
+  }
+
+  private Map<String, Object> parseJsonObject(String json) throws Exception {
+    return ServletResponseUtil.getObjectMapper()
+        .readValue(json, new TypeReference<Map<String, Object>>() {});
   }
 
   private List<Map<String, Object>> parseJsonArray(String json) throws Exception {

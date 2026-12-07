@@ -3,11 +3,13 @@ package dev.ohs.player.endpoints;
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Mockito.*;
 
+import com.fasterxml.jackson.core.type.TypeReference;
 import dev.ohs.player.iam.IamProviderException;
 import jakarta.servlet.http.HttpServletResponse;
 import java.io.PrintWriter;
 import java.io.StringWriter;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -66,6 +68,26 @@ class ServletResponseUtilTest {
     assertTrue(output.contains("\"error\":\"Bad request\""));
     assertTrue(output.contains("\"status\":400"));
     assertTrue(output.contains("\"timestamp\""));
+  }
+
+  @Test
+  void testWriteJsonError_WithDetails_AddsFieldsAndKeepsStandardOnes() throws Exception {
+    when(mockResponse.getWriter()).thenReturn(printWriter);
+
+    ServletResponseUtil.writeJsonError(
+        mockResponse,
+        502,
+        "Partial failure",
+        Map.of("failedGroupIds", List.of("g1"), "status", 999));
+
+    verify(mockResponse).setStatus(502);
+    Map<String, Object> body =
+        ServletResponseUtil.getObjectMapper()
+            .readValue(stringWriter.toString(), new TypeReference<Map<String, Object>>() {});
+    assertEquals("Partial failure", body.get("error"));
+    assertEquals(502, body.get("status"));
+    assertEquals(List.of("g1"), body.get("failedGroupIds"));
+    assertTrue(body.containsKey("timestamp"));
   }
 
   @Test

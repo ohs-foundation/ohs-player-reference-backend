@@ -65,7 +65,23 @@ public final class ServletResponseUtil {
    */
   public static void writeJsonError(HttpServletResponse response, int status, String errorMessage)
       throws IOException {
-    Map<String, Object> errorBody = new HashMap<>();
+    writeJsonError(response, status, errorMessage, Map.of());
+  }
+
+  /**
+   * Writes a standardized JSON error response with extra fields next to {@code error}, {@code
+   * timestamp} and {@code status}. The standard fields win if a key repeats.
+   *
+   * @param response the HttpServletResponse to write to
+   * @param status HTTP status code
+   * @param errorMessage error message to include
+   * @param details extra fields to add to the body
+   * @throws IOException if writing to the response fails
+   */
+  public static void writeJsonError(
+      HttpServletResponse response, int status, String errorMessage, Map<String, ?> details)
+      throws IOException {
+    Map<String, Object> errorBody = new HashMap<>(details);
     errorBody.put("error", errorMessage);
     errorBody.put("timestamp", Instant.now().toString());
     errorBody.put("status", status);

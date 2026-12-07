@@ -16,6 +16,7 @@ import jakarta.servlet.http.HttpServletResponse;
 import java.io.IOException;
 import java.util.ArrayList;
 import java.util.Collection;
+import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
@@ -86,12 +87,13 @@ public class UserManagementServlet extends HttpServlet {
         return;
       }
       if (!failedGroupIds.isEmpty()) {
-        ServletResponseUtil.writeJsonError(
+        writeGroupFailure(
             response,
-            HttpServletResponse.SC_BAD_GATEWAY,
             createdUserLabel(practitioner)
                 + ", but group assignment failed for groups: "
-                + failedGroupIds);
+                + failedGroupIds,
+            practitioner.getIdElement().getIdPart(),
+            failedGroupIds);
         return;
       }
     }
@@ -152,18 +154,19 @@ public class UserManagementServlet extends HttpServlet {
     String iamUserId = resolveIamUserId(practitionerId, "update", response);
     if (iamUserId == null) return;
 
-    // Read current groups before any write, so a failed read leaves the user unchanged.
+    // Read current groups before any write, so a failed read leaves the user
+    // unchanged.
     @Nullable Set<String> currentGroupIds = null;
     if (user.getGroupIds() != null) {
       try {
         currentGroupIds = getUserGroupIds(iamUserId);
       } catch (Exception e) {
-        logger.error("Failed to read current groups for user {}; nothing changed", iamUserId, e);
-        ServletResponseUtil.writeJsonError(
+        writeIamUserError(
             response,
-            ServletResponseUtil.iamErrorStatus(e),
-            "Failed to read current groups from IAM provider; nothing was changed: "
-                + e.getMessage());
+            e,
+            practitionerId,
+            iamUserId,
+            "Failed to read current groups from IAM provider; nothing was changed");
         return;
       }
     }
@@ -171,11 +174,8 @@ public class UserManagementServlet extends HttpServlet {
     try {
       iamProviderService.updateUser(iamUserId, user);
     } catch (Exception e) {
-      logger.error("Failed to update user in IAM provider: id={}", iamUserId, e);
-      ServletResponseUtil.writeJsonError(
-          response,
-          ServletResponseUtil.iamErrorStatus(e),
-          "Failed to update user in IAM provider: " + e.getMessage());
+      writeIamUserError(
+          response, e, practitionerId, iamUserId, "Failed to update user in IAM provider");
       return;
     }
 
@@ -191,7 +191,8 @@ public class UserManagementServlet extends HttpServlet {
       return;
     }
 
-    if (user.getGroupIds() != null && currentGroupIds != null) {
+    // currentGroupIds is set only when the request has groupIds.
+    if (currentGroupIds != null) {
       List<String> failedGroupIds;
       try {
         failedGroupIds = syncUserGroups(iamUserId, currentGroupIds, user.getGroupIds());
@@ -202,10 +203,11 @@ public class UserManagementServlet extends HttpServlet {
         return;
       }
       if (!failedGroupIds.isEmpty()) {
-        ServletResponseUtil.writeJsonError(
+        writeGroupFailure(
             response,
-            HttpServletResponse.SC_BAD_GATEWAY,
-            "Profile updated, but group sync failed for groups: " + failedGroupIds);
+            "Profile updated, but group sync failed for groups: " + failedGroupIds,
+            practitionerId,
+            failedGroupIds);
         return;
       }
     }
@@ -325,32 +327,18 @@ public class UserManagementServlet extends HttpServlet {
     try {
       groups = iamProviderService.getUserGroupsWithRoles(iamUserId);
     } catch (Exception e) {
-      if (ServletResponseUtil.iamErrorStatus(e) == HttpServletResponse.SC_NOT_FOUND) {
-        // The Practitioner exists but points to a deleted IAM user. Use 422, not 404, so
-        // clients do not read it as "Practitioner not found".
-        logger.warn(
-            "IAM user not found for Practitioner: practitionerId={}, iamUserId={}",
-            practitionerId,
-            iamUserId);
-        ServletResponseUtil.writeJsonError(
-            response, SC_UNPROCESSABLE_ENTITY, "IAM user not found for Practitioner");
-        return;
-      }
-      logger.error("Failed to get groups for IAM user: id={}", iamUserId, e);
-      ServletResponseUtil.writeJsonError(
-          response,
-          ServletResponseUtil.iamErrorStatus(e),
-          "Failed to get user groups from IAM provider: " + e.getMessage());
+      writeIamUserError(
+          response, e, practitionerId, iamUserId, "Failed to get user groups from IAM provider");
       return;
     }
 
-    // Group role mappings are group data. GET /api/groups/{id} needs groups.view to show
-    // them, so hide them here too when the caller lacks it.
+    // Group role mappings are group data. GET /api/groups/{id} needs groups.view to
+    // show them, so hide them here too when the caller lacks it.
     if (!AuthorizationHandler.hasRole(
         AuthorizationHandler.getUser(request), "groups", RoleLevel.VIEW)) {
       for (IamGroupRepresentation group : groups) {
-        group.setRealmRoles(List.of());
-        group.setClientRoles(Map.of());
+        group.setRealmRoles(null);
+        group.setClientRoles(null);
       }
     }
 
@@ -389,6 +377,52 @@ public class UserManagementServlet extends HttpServlet {
     return iamUserId;
   }
 
+  /**
+   * Writes the error response for a failed IAM call on a Practitioner's IAM user.
+   *
+   * <p>Sets the status to 422 if the IAM provider returns 404, to the IAM provider's status for
+   * other IAM errors, and to 502 for any other exception.
+   */
+  private void writeIamUserError(
+      HttpServletResponse response,
+      Exception e,
+      String practitionerId,
+      String iamUserId,
+      String message)
+      throws IOException {
+    int status = ServletResponseUtil.iamErrorStatus(e);
+    if (status == HttpServletResponse.SC_NOT_FOUND) {
+      logger.warn(
+          "IAM user not found for Practitioner: practitionerId={}, iamUserId={}",
+          practitionerId,
+          iamUserId);
+      ServletResponseUtil.writeJsonError(
+          response, SC_UNPROCESSABLE_ENTITY, "IAM user not found for Practitioner");
+      return;
+    }
+    logger.error("{}: iamUserId={}", message, iamUserId, e);
+    ServletResponseUtil.writeJsonError(response, status, message + ": " + e.getMessage());
+  }
+
+  /**
+   * Writes a 502 for group changes that failed after the user was saved. The body carries {@code
+   * practitionerId} and {@code failedGroupIds} so a client can retry with PUT.
+   */
+  private static void writeGroupFailure(
+      HttpServletResponse response,
+      String message,
+      @Nullable String practitionerId,
+      List<String> failedGroupIds)
+      throws IOException {
+    Map<String, Object> details = new LinkedHashMap<>();
+    if (practitionerId != null && !practitionerId.isBlank()) {
+      details.put("practitionerId", practitionerId);
+    }
+    details.put("failedGroupIds", failedGroupIds);
+    ServletResponseUtil.writeJsonError(
+        response, HttpServletResponse.SC_BAD_GATEWAY, message, details);
+  }
+
   private @Nullable IamUser parseRequestBody(
       HttpServletRequest request, HttpServletResponse response) throws IOException {
     try {
@@ -411,6 +445,16 @@ public class UserManagementServlet extends HttpServlet {
     if (user.getEmail() == null || user.getEmail().isBlank()) {
       ServletResponseUtil.writeJsonError(
           response, HttpServletResponse.SC_BAD_REQUEST, "email is required");
+      return false;
+    }
+    // A null or blank group ID never reaches Keycloak as a 4xx, so it would be reported as a
+    // retryable 502. Reject it here, before anything is written.
+    List<String> groupIds = user.getGroupIds();
+    if (groupIds != null && groupIds.stream().anyMatch(id -> id == null || id.isBlank())) {
+      ServletResponseUtil.writeJsonError(
+          response,
+          HttpServletResponse.SC_BAD_REQUEST,
+          "groupIds must not contain null or blank IDs");
       return false;
     }
     return true;
@@ -471,11 +515,8 @@ public class UserManagementServlet extends HttpServlet {
       iamProviderService.resetPassword(
           iamUserId, passwordUpdate.getPassword(), passwordUpdate.isTemporary());
     } catch (Exception e) {
-      logger.error("Failed to reset password for IAM user: id={}", iamUserId, e);
-      ServletResponseUtil.writeJsonError(
-          response,
-          ServletResponseUtil.iamErrorStatus(e),
-          "Failed to reset password in IAM provider: " + e.getMessage());
+      writeIamUserError(
+          response, e, practitionerId, iamUserId, "Failed to reset password in IAM provider");
       return;
     }
 
@@ -521,11 +562,11 @@ public class UserManagementServlet extends HttpServlet {
     for (String groupId : groupIds) {
       try {
         change.accept(iamUserId, groupId);
+      } catch (IamProviderException e) {
+        if (e.getStatusCode() >= 400 && e.getStatusCode() < 500) throw e;
+        logger.error("Failed to {} user {} for group {}", action, iamUserId, groupId, e);
+        failed.add(groupId);
       } catch (Exception e) {
-        if (e instanceof IamProviderException) {
-          int status = ((IamProviderException) e).getStatusCode();
-          if (status >= 400 && status < 500) throw e;
-        }
         logger.error("Failed to {} user {} for group {}", action, iamUserId, groupId, e);
         failed.add(groupId);
       }
