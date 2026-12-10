@@ -402,7 +402,9 @@ public class UserManagementServlet extends HttpServlet {
       try {
         iamProviderService.addUserToGroup(iamUserId, groupId);
       } catch (IamProviderException e) {
-        if (e.getStatusCode() >= 400 && e.getStatusCode() < 500) throw e;
+        if (e.getStatusCode() >= 400 && e.getStatusCode() < 500) {
+          throw new IamProviderException(e.getStatusCode(), groupId, e);
+        }
         logger.warn("Failed to assign user {} to group {}: {}", iamUserId, groupId, e.getMessage());
       } catch (Exception e) {
         logger.warn("Failed to assign user {} to group {}: {}", iamUserId, groupId, e.getMessage());
@@ -427,7 +429,9 @@ public class UserManagementServlet extends HttpServlet {
         try {
           iamProviderService.addUserToGroup(iamUserId, groupId);
         } catch (IamProviderException e) {
-          if (e.getStatusCode() >= 400 && e.getStatusCode() < 500) throw e;
+          if (e.getStatusCode() >= 400 && e.getStatusCode() < 500) {
+            throw new IamProviderException(e.getStatusCode(), groupId, e);
+          }
           logger.warn("Failed to add user {} to group {}: {}", iamUserId, groupId, e.getMessage());
         } catch (Exception e) {
           logger.warn("Failed to add user {} to group {}: {}", iamUserId, groupId, e.getMessage());
@@ -440,7 +444,9 @@ public class UserManagementServlet extends HttpServlet {
         try {
           iamProviderService.removeUserFromGroup(iamUserId, groupId);
         } catch (IamProviderException e) {
-          if (e.getStatusCode() >= 400 && e.getStatusCode() < 500) throw e;
+          if (e.getStatusCode() >= 400 && e.getStatusCode() < 500) {
+            throw new IamProviderException(e.getStatusCode(), groupId, e);
+          }
           logger.warn(
               "Failed to remove user {} from group {}: {}", iamUserId, groupId, e.getMessage());
         } catch (Exception e) {

@@ -561,7 +561,9 @@ class UserManagementServletTest {
     Practitioner created = new Practitioner();
     created.setId(PRACTITIONER_ID);
     when(practitionerService.createPractitioner(eq(IAM_USER_ID), any())).thenReturn(created);
-    doThrow(new IamProviderException(404, "group-a"))
+    doThrow(
+            new IamProviderException(
+                404, "Failed to add user " + IAM_USER_ID + " to group group-a"))
         .when(iamProviderService)
         .addUserToGroup(IAM_USER_ID, "group-a");
 
@@ -569,6 +571,7 @@ class UserManagementServletTest {
 
     verify(response).setStatus(HttpServletResponse.SC_BAD_REQUEST);
     assertTrue(stringWriter.toString().contains("Group not found: group-a"));
+    assertFalse(stringWriter.toString().contains("Failed to add user"));
     verify(practitionerService).deletePractitioner(PRACTITIONER_ID);
     verify(iamProviderService).deleteUser(IAM_USER_ID);
   }
@@ -748,7 +751,9 @@ class UserManagementServletTest {
     givenPutWithGroups(
         "{\"username\":\"jdoe\",\"email\":\"jdoe@example.com\",\"groupIds\":[\"group-a\"]}");
     when(iamProviderService.getUserGroups(IAM_USER_ID)).thenReturn(List.of());
-    doThrow(new IamProviderException(404, "group-a"))
+    doThrow(
+            new IamProviderException(
+                404, "Failed to add user " + IAM_USER_ID + " to group group-a"))
         .when(iamProviderService)
         .addUserToGroup(IAM_USER_ID, "group-a");
 
@@ -756,6 +761,7 @@ class UserManagementServletTest {
 
     verify(response).setStatus(HttpServletResponse.SC_BAD_REQUEST);
     assertTrue(stringWriter.toString().contains("Group not found: group-a"));
+    assertFalse(stringWriter.toString().contains("Failed to add user"));
   }
 
   @Test
