@@ -31,6 +31,7 @@ import org.hl7.fhir.r4.model.Practitioner;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.mockito.InOrder;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 
@@ -692,6 +693,23 @@ class UserManagementServletTest {
     verify(iamProviderService).addUserToGroup(IAM_USER_ID, "group-a");
     verify(iamProviderService).addUserToGroup(IAM_USER_ID, "group-b");
     verify(iamProviderService).addUserToGroup(IAM_USER_ID, "group-c");
+    verify(response).setStatus(HttpServletResponse.SC_CREATED);
+  }
+
+  @Test
+  void doPost_WithDuplicateGroupIds_CallsAddUserToGroupOncePerGroup() throws Exception {
+    givenRequestBody(
+        "{\"username\":\"jdoe\",\"email\":\"jdoe@example.com\",\"groupIds\":[\"group-a\",\"group-b\",\"group-a\",\"group-b\"]}");
+    when(iamProviderService.createUser(any())).thenReturn(IAM_USER_ID);
+    when(practitionerService.createPractitioner(eq(IAM_USER_ID), any()))
+        .thenReturn(new Practitioner());
+
+    servlet.doPost(request, response);
+
+    InOrder inOrder = inOrder(iamProviderService);
+    inOrder.verify(iamProviderService).addUserToGroup(IAM_USER_ID, "group-a");
+    inOrder.verify(iamProviderService).addUserToGroup(IAM_USER_ID, "group-b");
+    verify(iamProviderService, times(2)).addUserToGroup(any(), any());
     verify(response).setStatus(HttpServletResponse.SC_CREATED);
   }
 

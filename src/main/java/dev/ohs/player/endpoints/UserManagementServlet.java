@@ -74,11 +74,12 @@ public class UserManagementServlet extends HttpServlet {
     }
 
     if (user.getGroupIds() != null) {
+      // De-duplicate (keeping request order) so each group is sent to the IAM provider once.
+      Set<String> groupIds = new LinkedHashSet<>(user.getGroupIds());
       List<String> failedGroupIds;
       try {
         failedGroupIds =
-            applyGroupChanges(
-                iamUserId, user.getGroupIds(), iamProviderService::addUserToGroup, "add");
+            applyGroupChanges(iamUserId, groupIds, iamProviderService::addUserToGroup, "add");
       } catch (Exception e) {
         logger.error("Group assignment failed; rolling back user: {}", iamUserId, e);
         rollbackNewUser(iamUserId, practitioner);
