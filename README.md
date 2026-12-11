@@ -129,7 +129,7 @@ The `email` field is always synced to `Practitioner.telecom` with `system=email`
 Group failures with `groupIds`:
 
 - On PUT, the gateway reads the user's current groups before it changes anything. If the read fails, nothing is changed. The request returns `422` if the Keycloak user was deleted, Keycloak's error status for other Keycloak errors, or `502` when Keycloak cannot be reached.
-- If Keycloak rejects a group change with a 4xx, for example an unknown group ID, the request returns `400` and stops. On POST, the gateway tries to delete the new user and Practitioner. If a delete fails, the gateway logs it at ERROR and still returns `400`. On PUT, the profile changes and any group changes made before the error are already saved.
+- If Keycloak rejects a group change with a `404` (an unknown group ID), the request returns `400` with `Group not found: {groupId}` and stops. Any other Keycloak 4xx (for example `403` or `409`) stops the request too and is returned with its own status. On POST, the gateway tries to delete the new user and Practitioner. If a delete fails, the gateway logs it at ERROR and still returns the same error. On PUT, the profile changes and any group changes made before the error are already saved.
 - If Keycloak fails while adding or removing a group (a 5xx or a network error), the gateway still tries every other group, then returns `502`. The `error` message says that the user was created (POST) or the profile was saved (PUT). The body also has `practitionerId` and `failedGroupIds`. To finish the group changes, send `PUT /api/users/{practitionerId}` with the same `groupIds`.
 
 ```json
