@@ -35,9 +35,13 @@ class OrgScopeRulesTest {
     assertEquals(ScopeParam.of("patient.organization"), rules.scopeParamFor(type));
   }
 
+  @Test
+  void scopeParamFor_Group_ReturnsMemberPatientOrganization() {
+    assertEquals(ScopeParam.of("member:Patient.organization"), rules.scopeParamFor("Group"));
+  }
+
   @ParameterizedTest
-  @ValueSource(
-      strings = {"AdverseEvent", "DeviceUseStatement", "Group", "Schedule", "SupplyRequest"})
+  @ValueSource(strings = {"AdverseEvent", "DeviceUseStatement", "Schedule", "SupplyRequest"})
   void scopeParamFor_CompartmentTypeWithoutPatientOnlyParam_ReturnsDeny(String type) {
     assertEquals(ScopeParam.DENY, rules.scopeParamFor(type));
   }

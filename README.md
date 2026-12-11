@@ -643,7 +643,7 @@ A user with the `ORG_SCOPE_EXEMPT` role bypasses organization scoping, but still
 
 | Interaction | Behaviour |
 | --- | --- |
-| Search (`GET /Patient?...`) | Allowed. The checker adds the caller's organizations to the query (e.g. `patient.organization=Organization/a,Organization/b`) and removes `_include`, `_revinclude`, `_filter`, `_contained` and `_containedType`. |
+| Search (`GET /Patient?...`) | Allowed. The checker adds the caller's organizations to the query (e.g. `patient.organization=Organization/a,Organization/b`) and denies searches that use `_include`, `_revinclude`, `_has`, `_filter`, `_query`, `_list` or `_contained`. |
 | Read, vread, instance history, delete by id | Allowed if the resource is in scope. vread and history are checked against the current version. |
 | Create (`POST /Patient`, `POST /Encounter`, ...) | A Patient's `managingOrganization` must be in scope. A compartment resource must reference at least one Patient, and every Patient it references must be in scope. |
 | Update (`PUT /Type/id`) | As create. The existing resource must also be in scope, unless the update creates it. |
@@ -657,10 +657,18 @@ A user with the `ORG_SCOPE_EXEMPT` role bypasses organization scoping, but still
 - `POST _search`, type-level history and system-level requests.
 - Searches inside Bundles.
 - Writes to Organization, Location and other organization-scoped types.
-- AdverseEvent, DeviceUseStatement, Group, Schedule and SupplyRequest.
+- AdverseEvent, DeviceUseStatement, Schedule and SupplyRequest.
 - Resource types that fit none of the scope rules.
 
 The javadoc on `OrgScopedAccessChecker` and `OrgScopeRules` describes how to extend each of these.
+
+**Groups.** A Group belongs where its Patient members do. A search or read needs at least one in-scope Patient member. A create, update, patch or delete needs every Patient member in scope, and the same holds for the stored Group on update, patch and delete, so staff cannot rewrite or delete a Group that also holds another organization's members. Non-Patient members are ignored, and a written Group needs at least one Patient member.
+
+**Tasks.** R4's Patient compartment leaves Task out, so a Task belongs where the Patient in its `for` does, as its `patient` search parameter says. A written Task needs `for` to name an in-scope Patient.
+
+**Subscriptions.** Only users with the `ORG_SCOPE_EXEMPT` role can write a Subscription, and not freely. It must use `channel.type` `rest-hook`, an endpoint listed in `SUBSCRIPTION_ALLOWED_ENDPOINTS` (comma-separated `host:port`; unset allows none), and no `channel.payload`, headers, extensions, profiles or contained resources. Updates, patches and Bundle entries are checked the same way, and a Subscription entry must use a plain `Subscription` or `Subscription/<id>` URL. Everyone else is denied Subscriptions.
+
+**Household users (read-only).** A token whose `fhirUser` is `Patient/<id>` is handled by `HouseholdAccessChecker` instead, and wins over `ORG_SCOPE_EXEMPT`. The household is the Groups whose `managingEntity` is one of the Patient's linked `RelatedPerson`s, plus the Patients in those Groups. The user may read those Groups and Patients, the resources whose `patient` search parameter points only at those Patients, and the shared reference types. Searches are narrowed to the household. A search using `_include`, `_revinclude`, `_has`, `_filter`, `_query`, `_list` or `_contained` is denied, as are every write, Bundle, `$operation` and history request. A Patient `fhirUser` that is not `Patient/<id>` (for example an absolute URL) is not a household user.
 
 **Paging.** The Gateway allows `_getpages` continuation requests through `ALLOWED_QUERIES_FILE` before any checker runs. The pages come from a search this checker already filtered. Leave `ALLOWED_QUERIES_FILE` unset if you need every request checked, at the cost of paging.
 
