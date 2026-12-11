@@ -10,6 +10,7 @@ import ca.uhn.fhir.rest.server.exceptions.ResourceNotFoundException;
 import dev.ohs.player.auth.AuthenticatedUser;
 import dev.ohs.player.auth.AuthorizationHandler;
 import dev.ohs.player.fhir.PractitionerService;
+import dev.ohs.player.iam.IamProviderException;
 import dev.ohs.player.iam.IamProviderService;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
@@ -197,6 +198,22 @@ class UserManagementServletPasswordTest {
     servlet.doPut(request, response);
 
     verify(response).setStatus(HttpServletResponse.SC_BAD_GATEWAY);
+  }
+
+  @Test
+  void doPut_PasswordPath_IamUserMissing_Returns422() throws Exception {
+    givenPasswordPath();
+    givenRequestBody("{\"password\":\"secret123\"}");
+    Practitioner existing = new Practitioner();
+    when(practitionerService.getPractitioner(PRACTITIONER_ID)).thenReturn(existing);
+    when(practitionerService.extractIamUserId(existing)).thenReturn(IAM_USER_ID);
+    doThrow(new IamProviderException(404, "User not found"))
+        .when(iamProviderService)
+        .resetPassword(eq(IAM_USER_ID), eq("secret123"), eq(false));
+
+    servlet.doPut(request, response);
+
+    verify(response).setStatus(422);
   }
 
   // -------------------------------------------------------------------------
