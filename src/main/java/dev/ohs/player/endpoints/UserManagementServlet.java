@@ -14,10 +14,14 @@ import jakarta.servlet.http.HttpServlet;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
 import java.io.IOException;
-import java.util.HashSet;
+import java.util.ArrayList;
+import java.util.Collection;
+import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.function.BiConsumer;
 import java.util.stream.Collectors;
 import lombok.RequiredArgsConstructor;
 import org.hl7.fhir.r4.model.Bundle;
@@ -70,12 +74,25 @@ public class UserManagementServlet extends HttpServlet {
     }
 
     if (user.getGroupIds() != null) {
+      List<String> failedGroupIds;
       try {
-        assignUserGroups(iamUserId, user.getGroupIds());
+        failedGroupIds =
+            applyGroupChanges(
+                iamUserId, user.getGroupIds(), iamProviderService::addUserToGroup, "add");
       } catch (Exception e) {
         logger.error("Group assignment failed; rolling back user: {}", iamUserId, e);
         rollbackNewUser(iamUserId, practitioner);
         writeGroupChangeError(response, e);
+        return;
+      }
+      if (!failedGroupIds.isEmpty()) {
+        writeGroupFailure(
+            response,
+            createdUserLabel(practitioner)
+                + ", but group assignment failed for groups: "
+                + failedGroupIds,
+            practitioner.getIdElement().getIdPart(),
+            failedGroupIds);
         return;
       }
     }
@@ -96,6 +113,8 @@ public class UserManagementServlet extends HttpServlet {
 
     if (pathInfo == null || pathInfo.equals("/")) {
       handleSearch(request.getParameterMap(), response);
+    } else if (isGroupsPath(pathInfo)) {
+      handleGetUserGroups(extractIdFromGroupsPath(pathInfo), request, response);
     } else {
       String practitionerId = extractIdFromPath(pathInfo);
       if (practitionerId == null) {
@@ -131,38 +150,31 @@ public class UserManagementServlet extends HttpServlet {
     if (user == null) return;
     if (!validateRequiredFields(user, response)) return;
 
-    Practitioner existing;
-    try {
-      existing = practitionerService.getPractitioner(practitionerId);
-    } catch (BaseServerResponseException e) {
-      logger.warn("Practitioner not found for update: id={}", practitionerId);
-      ServletResponseUtil.writeJsonError(
-          response, e.getStatusCode(), "Practitioner not found: " + practitionerId);
-      return;
-    } catch (Exception e) {
-      logger.error("Failed to retrieve Practitioner for update: id={}", practitionerId, e);
-      ServletResponseUtil.writeJsonError(
-          response,
-          HttpServletResponse.SC_BAD_GATEWAY,
-          "Failed to retrieve Practitioner from FHIR server");
-      return;
-    }
+    String iamUserId = resolveIamUserId(practitionerId, "update", response);
+    if (iamUserId == null) return;
 
-    String iamUserId = practitionerService.extractIamUserId(existing);
-    if (iamUserId == null) {
-      ServletResponseUtil.writeJsonError(
-          response, SC_UNPROCESSABLE_ENTITY, "Practitioner has no IAM provider identifier");
-      return;
+    // Read current groups before any write, so a failed read leaves the user
+    // unchanged.
+    @Nullable Set<String> currentGroupIds = null;
+    if (user.getGroupIds() != null) {
+      try {
+        currentGroupIds = getUserGroupIds(iamUserId);
+      } catch (Exception e) {
+        writeIamUserError(
+            response,
+            e,
+            practitionerId,
+            iamUserId,
+            "Failed to read current groups from IAM provider; nothing was changed");
+        return;
+      }
     }
 
     try {
       iamProviderService.updateUser(iamUserId, user);
     } catch (Exception e) {
-      logger.error("Failed to update user in IAM provider: id={}", iamUserId, e);
-      ServletResponseUtil.writeJsonError(
-          response,
-          ServletResponseUtil.iamErrorStatus(e),
-          "Failed to update user in IAM provider: " + e.getMessage());
+      writeIamUserError(
+          response, e, practitionerId, iamUserId, "Failed to update user in IAM provider");
       return;
     }
 
@@ -178,12 +190,22 @@ public class UserManagementServlet extends HttpServlet {
       return;
     }
 
-    if (user.getGroupIds() != null) {
+    // currentGroupIds is set only when the request has groupIds.
+    if (currentGroupIds != null) {
+      List<String> failedGroupIds;
       try {
-        syncUserGroups(iamUserId, user.getGroupIds());
+        failedGroupIds = syncUserGroups(iamUserId, currentGroupIds, user.getGroupIds());
       } catch (Exception e) {
         logger.error("Group sync failed for user: {}", iamUserId, e);
         writeGroupChangeError(response, e);
+        return;
+      }
+      if (!failedGroupIds.isEmpty()) {
+        writeGroupFailure(
+            response,
+            "Profile updated, but group sync failed for groups: " + failedGroupIds,
+            practitionerId,
+            failedGroupIds);
         return;
       }
     }
@@ -293,6 +315,112 @@ public class UserManagementServlet extends HttpServlet {
     }
   }
 
+  private void handleGetUserGroups(
+      String practitionerId, HttpServletRequest request, HttpServletResponse response)
+      throws IOException {
+    String iamUserId = resolveIamUserId(practitionerId, "group lookup", response);
+    if (iamUserId == null) return;
+
+    List<IamGroupRepresentation> groups;
+    try {
+      groups = iamProviderService.getUserGroupsWithRoles(iamUserId);
+    } catch (Exception e) {
+      writeIamUserError(
+          response, e, practitionerId, iamUserId, "Failed to get user groups from IAM provider");
+      return;
+    }
+
+    // Group role mappings are group data. GET /api/groups/{id} needs groups.view to
+    // show them, so hide them here too when the caller lacks it.
+    if (!AuthorizationHandler.hasRole(
+        AuthorizationHandler.getUser(request), "groups", RoleLevel.VIEW)) {
+      for (IamGroupRepresentation group : groups) {
+        group.setRealmRoles(null);
+        group.setClientRoles(null);
+      }
+    }
+
+    ServletResponseUtil.writeJsonResponse(response, HttpServletResponse.SC_OK, groups);
+  }
+
+  /**
+   * Loads the Practitioner and returns its IAM user id. Writes the error response and returns
+   * {@code null} when the Practitioner cannot be read or has no IAM identifier.
+   */
+  private @Nullable String resolveIamUserId(
+      String practitionerId, String action, HttpServletResponse response) throws IOException {
+    Practitioner existing;
+    try {
+      existing = practitionerService.getPractitioner(practitionerId);
+    } catch (BaseServerResponseException e) {
+      logger.warn("Practitioner not found for {}: id={}", action, practitionerId);
+      ServletResponseUtil.writeJsonError(
+          response, e.getStatusCode(), "Practitioner not found: " + practitionerId);
+      return null;
+    } catch (Exception e) {
+      logger.error("Failed to retrieve Practitioner for {}: id={}", action, practitionerId, e);
+      ServletResponseUtil.writeJsonError(
+          response,
+          HttpServletResponse.SC_BAD_GATEWAY,
+          "Failed to retrieve Practitioner from FHIR server");
+      return null;
+    }
+
+    String iamUserId = practitionerService.extractIamUserId(existing);
+    if (iamUserId == null) {
+      ServletResponseUtil.writeJsonError(
+          response, SC_UNPROCESSABLE_ENTITY, "Practitioner has no IAM provider identifier");
+      return null;
+    }
+    return iamUserId;
+  }
+
+  /**
+   * Writes the error response for a failed IAM call on a Practitioner's IAM user.
+   *
+   * <p>Sets the status to 422 if the IAM provider returns 404, to the IAM provider's status for
+   * other IAM errors, and to 502 for any other exception.
+   */
+  private void writeIamUserError(
+      HttpServletResponse response,
+      Exception e,
+      String practitionerId,
+      String iamUserId,
+      String message)
+      throws IOException {
+    int status = ServletResponseUtil.iamErrorStatus(e);
+    if (status == HttpServletResponse.SC_NOT_FOUND) {
+      logger.warn(
+          "IAM user not found for Practitioner: practitionerId={}, iamUserId={}",
+          practitionerId,
+          iamUserId);
+      ServletResponseUtil.writeJsonError(
+          response, SC_UNPROCESSABLE_ENTITY, "IAM user not found for Practitioner");
+      return;
+    }
+    logger.error("{}: iamUserId={}", message, iamUserId, e);
+    ServletResponseUtil.writeJsonError(response, status, message + ": " + e.getMessage());
+  }
+
+  /**
+   * Writes a 502 for group changes that failed after the user was saved. The body carries {@code
+   * practitionerId} and {@code failedGroupIds} so a client can retry with PUT.
+   */
+  private static void writeGroupFailure(
+      HttpServletResponse response,
+      String message,
+      @Nullable String practitionerId,
+      List<String> failedGroupIds)
+      throws IOException {
+    Map<String, Object> details = new LinkedHashMap<>();
+    if (practitionerId != null && !practitionerId.isBlank()) {
+      details.put("practitionerId", practitionerId);
+    }
+    details.put("failedGroupIds", failedGroupIds);
+    ServletResponseUtil.writeJsonError(
+        response, HttpServletResponse.SC_BAD_GATEWAY, message, details);
+  }
+
   private @Nullable IamUser parseRequestBody(
       HttpServletRequest request, HttpServletResponse response) throws IOException {
     try {
@@ -317,6 +445,16 @@ public class UserManagementServlet extends HttpServlet {
           response, HttpServletResponse.SC_BAD_REQUEST, "email is required");
       return false;
     }
+    // A null or blank group ID never reaches Keycloak as a 4xx, so it would be reported as a
+    // retryable 502. Reject it here, before anything is written.
+    List<String> groupIds = user.getGroupIds();
+    if (groupIds != null && groupIds.stream().anyMatch(id -> id == null || id.isBlank())) {
+      ServletResponseUtil.writeJsonError(
+          response,
+          HttpServletResponse.SC_BAD_REQUEST,
+          "groupIds must not contain null or blank IDs");
+      return false;
+    }
     return true;
   }
 
@@ -334,6 +472,16 @@ public class UserManagementServlet extends HttpServlet {
   }
 
   private String extractIdFromPasswordPath(String pathInfo) {
+    return pathInfo.split("/", -1)[1];
+  }
+
+  private boolean isGroupsPath(String pathInfo) {
+    if (pathInfo == null) return false;
+    String[] parts = pathInfo.split("/", -1);
+    return parts.length == 3 && !parts[1].isBlank() && "groups".equals(parts[2]);
+  }
+
+  private String extractIdFromGroupsPath(String pathInfo) {
     return pathInfo.split("/", -1)[1];
   }
 
@@ -358,103 +506,81 @@ public class UserManagementServlet extends HttpServlet {
       return;
     }
 
-    Practitioner existing;
-    try {
-      existing = practitionerService.getPractitioner(practitionerId);
-    } catch (BaseServerResponseException e) {
-      logger.warn("Practitioner not found for password reset: id={}", practitionerId);
-      ServletResponseUtil.writeJsonError(
-          response, e.getStatusCode(), "Practitioner not found: " + practitionerId);
-      return;
-    } catch (Exception e) {
-      logger.error("Failed to retrieve Practitioner for password reset: id={}", practitionerId, e);
-      ServletResponseUtil.writeJsonError(
-          response,
-          HttpServletResponse.SC_BAD_GATEWAY,
-          "Failed to retrieve Practitioner from FHIR server");
-      return;
-    }
-
-    String iamUserId = practitionerService.extractIamUserId(existing);
-    if (iamUserId == null) {
-      ServletResponseUtil.writeJsonError(
-          response, SC_UNPROCESSABLE_ENTITY, "Practitioner has no IAM provider identifier");
-      return;
-    }
+    String iamUserId = resolveIamUserId(practitionerId, "password reset", response);
+    if (iamUserId == null) return;
 
     try {
       iamProviderService.resetPassword(
           iamUserId, passwordUpdate.getPassword(), passwordUpdate.isTemporary());
     } catch (Exception e) {
-      logger.error("Failed to reset password for IAM user: id={}", iamUserId, e);
-      ServletResponseUtil.writeJsonError(
-          response,
-          ServletResponseUtil.iamErrorStatus(e),
-          "Failed to reset password in IAM provider: " + e.getMessage());
+      writeIamUserError(
+          response, e, practitionerId, iamUserId, "Failed to reset password in IAM provider");
       return;
     }
 
     response.setStatus(HttpServletResponse.SC_NO_CONTENT);
   }
 
-  private void assignUserGroups(String iamUserId, List<String> groupIds) {
+  private Set<String> getUserGroupIds(String iamUserId) {
+    return iamProviderService.getUserGroups(iamUserId).stream()
+        .map(IamGroupRepresentation::getId)
+        .collect(Collectors.toCollection(LinkedHashSet::new));
+  }
+
+  /**
+   * Adds and removes memberships so the user ends up in exactly {@code desiredGroupIds}. Returns
+   * the ids of groups whose change failed with a 5xx or non-IAM error. A 4xx {@link
+   * IamProviderException} (for example an unknown group id) is rethrown and stops the sync.
+   */
+  private List<String> syncUserGroups(
+      String iamUserId, Set<String> currentGroupIds, List<String> desiredGroupIds) {
+    Set<String> desired = new LinkedHashSet<>(desiredGroupIds);
+    List<String> toAdd =
+        desired.stream().filter(id -> !currentGroupIds.contains(id)).collect(Collectors.toList());
+    List<String> toRemove =
+        currentGroupIds.stream().filter(id -> !desired.contains(id)).collect(Collectors.toList());
+
+    List<String> failed = new ArrayList<>();
+    failed.addAll(applyGroupChanges(iamUserId, toAdd, iamProviderService::addUserToGroup, "add"));
+    failed.addAll(
+        applyGroupChanges(iamUserId, toRemove, iamProviderService::removeUserFromGroup, "remove"));
+    return failed;
+  }
+
+  /**
+   * Applies {@code change} to each group and returns the ids that failed with a 5xx or non-IAM
+   * error. Tries every group before returning. Rethrows a 4xx {@link IamProviderException} with the
+   * group id as its message.
+   */
+  private List<String> applyGroupChanges(
+      String iamUserId,
+      Collection<String> groupIds,
+      BiConsumer<String, String> change,
+      String action) {
+    List<String> failed = new ArrayList<>();
     for (String groupId : groupIds) {
       try {
-        iamProviderService.addUserToGroup(iamUserId, groupId);
+        change.accept(iamUserId, groupId);
       } catch (IamProviderException e) {
         if (e.getStatusCode() >= 400 && e.getStatusCode() < 500) {
           throw new IamProviderException(e.getStatusCode(), groupId, e);
         }
-        logger.warn("Failed to assign user {} to group {}: {}", iamUserId, groupId, e.getMessage());
+        logger.error("Failed to {} user {} for group {}", action, iamUserId, groupId, e);
+        failed.add(groupId);
       } catch (Exception e) {
-        logger.warn("Failed to assign user {} to group {}: {}", iamUserId, groupId, e.getMessage());
+        logger.error("Failed to {} user {} for group {}", action, iamUserId, groupId, e);
+        failed.add(groupId);
       }
     }
+    return failed;
   }
 
-  private void syncUserGroups(String iamUserId, List<String> desiredGroupIds) {
-    Set<String> desired = new HashSet<>(desiredGroupIds);
-    Set<String> current;
-    try {
-      List<IamGroupRepresentation> currentGroups = iamProviderService.getUserGroups(iamUserId);
-      current =
-          currentGroups.stream().map(IamGroupRepresentation::getId).collect(Collectors.toSet());
-    } catch (Exception e) {
-      logger.warn("Failed to fetch current groups for user {}: {}", iamUserId, e.getMessage());
-      return;
-    }
-
-    for (String groupId : desired) {
-      if (!current.contains(groupId)) {
-        try {
-          iamProviderService.addUserToGroup(iamUserId, groupId);
-        } catch (IamProviderException e) {
-          if (e.getStatusCode() >= 400 && e.getStatusCode() < 500) {
-            throw new IamProviderException(e.getStatusCode(), groupId, e);
-          }
-          logger.warn("Failed to add user {} to group {}: {}", iamUserId, groupId, e.getMessage());
-        } catch (Exception e) {
-          logger.warn("Failed to add user {} to group {}: {}", iamUserId, groupId, e.getMessage());
-        }
-      }
-    }
-
-    for (String groupId : current) {
-      if (!desired.contains(groupId)) {
-        try {
-          iamProviderService.removeUserFromGroup(iamUserId, groupId);
-        } catch (IamProviderException e) {
-          if (e.getStatusCode() >= 400 && e.getStatusCode() < 500) {
-            throw new IamProviderException(e.getStatusCode(), groupId, e);
-          }
-          logger.warn(
-              "Failed to remove user {} from group {}: {}", iamUserId, groupId, e.getMessage());
-        } catch (Exception e) {
-          logger.warn(
-              "Failed to remove user {} from group {}: {}", iamUserId, groupId, e.getMessage());
-        }
-      }
-    }
+  /** "User created (Practitioner {id})", so a client can follow up with PUT after a 502. */
+  private static String createdUserLabel(Practitioner practitioner) {
+    String practitionerId = practitioner.getIdElement().getIdPart();
+    return practitionerId == null || practitionerId.isBlank()
+        ? "User created"
+        : "User created (Practitioner " + practitionerId + ")";
   }
 
   /**
