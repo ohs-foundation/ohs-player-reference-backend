@@ -42,6 +42,19 @@ class CsvProcessorTest {
   }
 
   @Test
+  void buildHeaderIndex_ignoresUtf8BomBeforeFirstColumn() {
+    Map<String, Integer> index = processor.buildHeaderIndex("\uFEFF name ,code");
+    assertEquals(Map.of("name", 0, "code", 1), index);
+    assertEquals("North", processor.getColumn(new String[] {"North", "N"}, index, "name"));
+  }
+
+  @Test
+  void buildHeaderIndex_keepsEmbeddedBomCharacters() {
+    Map<String, Integer> index = processor.buildHeaderIndex("name,area\uFEFFcode");
+    assertEquals(Map.of("name", 0, "area\uFEFFcode", 1), index);
+  }
+
+  @Test
   void buildHeaderIndex_trimsWhitespace() {
     Map<String, Integer> index = processor.buildHeaderIndex(" username , email ");
     assertEquals(0, index.get("username"));

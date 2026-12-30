@@ -30,6 +30,9 @@ public class CsvProcessor {
   }
 
   public Map<String, Integer> buildHeaderIndex(String headerLine) {
+    if (headerLine.startsWith("\uFEFF")) {
+      headerLine = headerLine.substring(1);
+    }
     String[] parts = headerLine.split(",", -1);
     Map<String, Integer> index = new HashMap<>();
     for (int i = 0; i < parts.length; i++) {
